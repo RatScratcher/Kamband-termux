@@ -3457,6 +3457,7 @@ cptr option_text[OPT_MAX] = {
 	"flow_by_smell", /* OPT_flow_by_smell */
 	"Monsters gain elevation advantage", /* OPT_monster_elevation */
 	"Monsters coordinate attacks", /* OPT_monster_coordination */
+	"Monsters encircle the player", /* OPT_monster_encirclement */
 	"track_follow",	/* OPT_track_follow */
 	"track_target",	/* OPT_track_target */
 	"smart_learn", /* OPT_smart_learn */
@@ -3556,6 +3557,7 @@ cptr option_desc[OPT_MAX] = {
 	"Monsters chase recent locations (v.slow)",	/* OPT_flow_by_smell */
 	"Smart monsters prefer uphill movement", /* OPT_monster_elevation */
 	"Smart monsters command nearby allies", /* OPT_monster_coordination */
+	"Smart monsters spread to surround player", /* OPT_monster_encirclement */
 	"Monsters follow the player (broken)", /* OPT_track_follow */
 	"Monsters target the player (broken)", /* OPT_track_target */
 	"Monsters learn from their mistakes", /* OPT_smart_learn */
@@ -3658,6 +3660,7 @@ bool option_norm[OPT_MAX] = {
 	TRUE, /* OPT_flow_by_smell */
 	TRUE, /* OPT_monster_elevation */
 	TRUE, /* OPT_monster_coordination */
+	TRUE, /* OPT_monster_encirclement */
 	FALSE, /* OPT_track_follow */
 	FALSE, /* OPT_track_target */
 	TRUE, /* OPT_smart_learn */
@@ -3779,6 +3782,7 @@ byte option_page[5][22] = {
 			OPT_flow_by_smell,
 			OPT_monster_elevation,
 			OPT_monster_coordination,
+			OPT_monster_encirclement,
 			OPT_track_follow,
 			OPT_track_target,
 			OPT_smart_learn,

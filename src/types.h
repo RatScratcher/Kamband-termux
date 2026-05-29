@@ -683,6 +683,9 @@ struct monster_type
 	s16b coord_arg_x;         /* Command X parameter */
 	s16b coord_issuer;        /* m_idx of smart monster issuing command (0 = none) */
 	s16b coord_age;           /* Turns since command was issued (expires = 0) */
+
+	/* --- Monster Encirclement System --- */
+	byte encirclement_role;   /* Encirclement position (0=none, 1-8=surrounding tile) */
 };
 
 

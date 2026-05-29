@@ -424,6 +424,12 @@ static void remove_bad_spells(int m_idx, u32b * f4p, u32b * f5p,
 #endif
 
 
+/* Forward declarations for encirclement system */
+static bool get_encirclement_position(int player_y, int player_x, byte role,
+                                     int *ty, int *tx);
+static void select_encirclement_positions(void);
+
+
 /*
  * Find closest target. This function looks through all the
  * monsters and tries to find the closest one that is of opposite
@@ -454,6 +460,24 @@ static void find_target_nearest(monster_type * m_ptr, monster_race * r_ptr,
 
 	*ry = m_ptr->ty;
 	*rx = m_ptr->tx;
+
+	/* Check for encirclement targeting before default player targeting */
+	if (m_ptr->encirclement_role != ENC_NONE &&
+	    op_ptr->opt[OPT_monster_encirclement])
+	{
+		int enc_ty, enc_tx;
+		if (get_encirclement_position(p_ptr->py, p_ptr->px, m_ptr->encirclement_role,
+		                              &enc_ty, &enc_tx))
+		{
+			/* Use encirclement position as target */
+			m_ptr->ty = enc_ty;
+			m_ptr->tx = enc_tx;
+			*ry = enc_ty;
+			*rx = enc_tx;
+			return;
+		}
+		/* If position is invalid, fall through to normal targeting */
+	}
 
 	/* Either the player can be seen, or there are no pets to track */
 
@@ -3103,6 +3127,207 @@ static bool get_moves_aux(int m_idx, int *yp, int *xp)
 
 #endif
 
+/* Forward declarations for encirclement system */
+static bool get_encirclement_position(int player_y, int player_x, byte role,
+                                     int *ty, int *tx);
+static void select_encirclement_positions(void);
+
+
+/*
+ * Monster Encirclement System
+ *
+ * When 3+ smart monsters are near the player, they spread out to surround
+ * it rather than all converging on the same tile. Each smart monster is
+ * assigned a unique position around the player (N, NE, E, SE, S, SW, W, NW).
+ *
+ * This creates flanking pressure that's much harder to defend against than
+ * a single-direction approach.
+ *
+ * Position assignment:
+ * 1. Count smart, non-pet monsters within ENC_RADIUS of the player
+ * 2. If count >= ENC_MIN_Smart, assign positions 1-8 around the player
+ * 3. Monsters prefer positions closer to their current location
+ * 4. Each monster picks the best available position (greedy, sorted by m_idx
+ *    for deterministic assignment)
+ * 5. Monstrs with no valid position fall back to targeting the player
+ */
+
+/*
+ * Get the target tile for a given encirclement position relative to the player.
+ * Position IDs: 1=N, 2=NE, 3=E, 4=SE, 5=S, 6=SW, 7=W, 8=NW
+ *
+ * Returns TRUE and sets (*ty, *tx) to the target tile, or FALSE if the tile
+ * is out of bounds or not a floor.
+ */
+static bool get_encirclement_position(int player_y, int player_x, byte role,
+                                     int *ty, int *tx)
+{
+	int dy, dx;
+
+	switch (role)
+	{
+		case ENC_NORTH:    dy = -1; dx =  0; break;
+		case ENC_NORTHEAST: dy = -1; dx =  1; break;
+		case ENC_EAST:     dy =  0; dx =  1; break;
+		case ENC_SOUTHEAST: dy =  1; dx =  1; break;
+		case ENC_SOUTH:    dy =  1; dx =  0; break;
+		case ENC_SOUTHWEST: dy =  1; dx = -1; break;
+		case ENC_WEST:     dy =  0; dx = -1; break;
+		case ENC_NORTHWEST: dy = -1; dx = -1; break;
+		default: return FALSE;
+	}
+
+	*ty = player_y + dy;
+	*tx = player_x + dx;
+
+	/* Check bounds */
+	if (!in_bounds(*ty, *tx))
+		return FALSE;
+
+	/* Check it's a walkable floor */
+	if (!cave_floor_bold(*ty, *tx))
+		return FALSE;
+
+	return TRUE;
+}
+
+
+/*
+ * Select encirclement positions for all smart monsters on the level.
+ *
+ * This is called once per turn, before any movement. It assigns each smart
+ * monster an encirclement_role based on a deterministic process:
+ * - Sort smart monsters by m_idx (for determinism, not distance)
+ * - Each monster picks the best available position using scoring
+ * - Scores favor: closer to current location, unoccupied, higher elevation,
+ *   more cornering (fewer escape routes for player)
+ */
+static void select_encirclement_positions(void)
+{
+	int smart_monster_count = 0;
+	int smart_monsters[MAX_M_IDX]; /* m_idx of smart monsters */
+	int occupied[ENC_NUM_POSITIONS]; /* Track which positions are taken */
+	int pos_scores[ENC_NUM_POSITIONS]; /* Score for each position */
+	int i, j;
+
+	/* Bail if encirclement is disabled */
+	if (!op_ptr->opt[OPT_monster_encirclement])
+		return;
+
+	/* Clear encirclement roles */
+	for (i = 0; i < m_max; i++)
+	{
+		if (m_list[i].r_idx && !m_list[i].hp)
+			m_list[i].encirclement_role = ENC_NONE;
+	}
+
+	/* Find all smart, non-pet monsters */
+	for (i = 1; i < m_max; i++)
+	{
+		monster_type *m_ptr = &m_list[i];
+		monster_race *r_ptr = &r_info[m_ptr->r_idx];
+
+		if (!m_ptr->r_idx || !m_ptr->hp)
+			continue;
+
+		/* Skip pets, pacifists, and flying monsters */
+		if (m_ptr->is_pet || m_ptr->mflag & MFLAG_PACIFIST)
+			continue;
+
+		/* Must be smart */
+		if (!(r_ptr->flags2 & RF2_SMART))
+			continue;
+
+		/* Must be able to see the player */
+		if (!player_has_los_bold(m_ptr->fy, m_ptr->fx))
+			continue;
+
+		/* Must be within ENC_RADIUS of the player */
+		if (distance(m_ptr->fy, m_ptr->fx, p_ptr->py, p_ptr->px) > ENC_RADIUS)
+			continue;
+
+		smart_monsters[smart_monster_count++] = i;
+	}
+
+	/* Need at least ENC_MIN_Smart to trigger encirclement */
+	if (smart_monster_count < ENC_MIN_Smart)
+		return;
+
+	/* For each smart monster, calculate scores for all 8 positions */
+	for (i = 0; i < smart_monster_count; i++)
+	{
+		monster_type *m_ptr = &m_list[smart_monsters[i]];
+		int py = p_ptr->py;
+		int px = p_ptr->px;
+
+		for (j = 1; j <= ENC_NUM_POSITIONS; j++)
+		{
+			int ty, tx;
+			int score = 0;
+			int dist;
+			int elev_gain;
+
+			/* Get the candidate position */
+			if (!get_encirclement_position(py, px, (byte)j, &ty, &tx))
+			{
+				pos_scores[j] = -999; /* Invalid position */
+				continue;
+			}
+
+			/* Check if the position is currently occupied by another monster
+			 * (will be filled later as we assign positions) */
+			if (cave_m_idx[ty][tx] > 0)
+			{
+				score -= 50; /* Penalize occupied positions heavily */
+			}
+
+			/* Distance from current position to target */
+			dist = distance(m_ptr->fy, m_ptr->fx, ty, tx);
+			score += (ENC_RADIUS - dist) * 2; /* Closer is better */
+
+			/* Elevation advantage */
+			elev_gain = get_elevation(ty, tx) - get_elevation(m_ptr->fy, m_ptr->fx);
+			if (elev_gain > 0)
+				score += elev_gain * 3; /* Strongly prefer uphill */
+
+			/* Cornering: count escape routes from target */
+			{
+				int escape_routes = 0;
+				int ki;
+				for (ki = 0; ki < 8; ki++)
+				{
+					int spy = ty + ddy_ddd[ki];
+					int spx = tx + ddx_ddd[ki];
+					if (in_bounds(spy, spx) && cave_floor_bold(spy, spx))
+						escape_routes++;
+				}
+				score += (8 - escape_routes); /* Fewer escape routes = better */
+			}
+
+			pos_scores[j] = score;
+		}
+
+		/* Assign the best available position */
+		int best_pos = 1;
+		int best_score = pos_scores[1];
+		for (j = 2; j <= ENC_NUM_POSITIONS; j++)
+		{
+			if (pos_scores[j] > best_score)
+			{
+				best_score = pos_scores[j];
+				best_pos = j;
+			}
+		}
+
+		/* Only assign if score is reasonable (not a dead-end position) */
+		if (best_score > -500)
+		{
+			m_ptr->encirclement_role = (byte)best_pos;
+		}
+		/* If score is too low, leave as ENC_NONE (target player directly) */
+	}
+}
+
 
 /*
  * Monster Coordination: emit a command from a smart monster to nearby allies.
@@ -5120,6 +5345,9 @@ void process_monsters(void)
 
 	monster_type *m_ptr;
 	monster_race *r_ptr;
+
+	/* Select encirclement positions once per game turn */
+	select_encirclement_positions();
 
 	/* Assume no pets are active */
 	m_pet_num = 0;

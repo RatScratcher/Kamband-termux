@@ -114,6 +114,7 @@
  */
 #define CORNERING_RADIUS        3       /* Max distance for cornering attempts */
 #define CORNERING_WEIGHT        5       /* Secondary preference weight for cornering */
+#define COORDINATION_WEIGHT     3       /* Secondary preference weight for coordination */
 
 /*
  * Monster Coordination System
@@ -128,6 +129,26 @@
 
 #define COORD_RADIUS      15    /* Max distance to receive commands */
 #define COORD_MAX_AGE     20    /* Turns a command remains active */
+
+/*
+ * Monster Encirclement System
+ * Smart monsters spread out to surround the player.
+ */
+#define OPT_monster_encirclement   50     /* Enable encirclement behavior */
+
+#define ENC_NONE          0     /* No encirclement position assigned */
+#define ENC_NORTH         1     /* North of player (py-1, px) */
+#define ENC_NORTHEAST     2     /* Northeast of player */
+#define ENC_EAST          3     /* East of player (py, px+1) */
+#define ENC_SOUTHEAST     4     /* Southeast of player */
+#define ENC_SOUTH         5     /* South of player (py+1, px) */
+#define ENC_SOUTHWEST     6     /* Southwest of player */
+#define ENC_WEST          7     /* West of player (py, px-1) */
+#define ENC_NORTHWEST     8     /* Northwest of player */
+
+#define ENC_NUM_POSITIONS 8     /* Total number of encirclement positions */
+#define ENC_MIN_Smart     3     /* Minimum smart monsters to trigger encirclement */
+#define ENC_RADIUS        12    /* How far smart monsters can reach player */
 
 /*
  * This value is not currently used

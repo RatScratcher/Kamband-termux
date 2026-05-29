@@ -3105,6 +3105,294 @@ static bool get_moves_aux(int m_idx, int *yp, int *xp)
 
 
 /*
+ * Monster Coordination: emit a command from a smart monster to nearby allies.
+ *
+ * Smart monsters issue commands when they detect the player in LOS and have
+ * relevant state (spells, low HP, etc.).  The command broadcasts to all
+ * monsters within COORD_RADIUS that can see the issuing monster.
+ *
+ * Returns TRUE if a command was emitted.
+ */
+static bool emit_coordination_command(int m_idx)
+{
+	monster_type *m_ptr = &m_list[m_idx];
+	monster_race *r_ptr = &r_info[m_ptr->r_idx];
+	int my = m_ptr->fy;
+	int mx = m_ptr->fx;
+
+	/* Only smart monsters emit commands */
+	if (!(r_ptr->flags2 & RF2_SMART))
+		return FALSE;
+
+	/* Must have line of sight to the player to issue a command */
+	if (!player_has_los_bold(my, mx))
+		return FALSE;
+
+	/* Don't spam: limit to roughly 1 command per 5 turns */
+	if (m_ptr->coord_age > 0 && m_ptr->coord_age < 5)
+		return FALSE;
+
+	int py = p_ptr->py;
+	int px = p_ptr->px;
+	int dist = distance(my, mx, py, px);
+	int command = COORD_NONE;
+
+	/* Decide what command to issue */
+	if (m_ptr->hp < m_ptr->maxhp / 4)
+	{
+		/* Near death — order nearby allies to regroup away from danger */
+		command = COORD_REGROUP;
+	}
+	else if (dist <= 5)
+	{
+		/* Close proximity — order attack coordination */
+		command = COORD_ATTACK;
+	}
+	else if (dist <= COORD_RADIUS && !m_ptr->is_pet)
+	{
+		/* At range — order allies to advance (barrage/support) */
+		command = COORD_BARRAGE;
+	}
+
+	if (command == COORD_NONE)
+		return FALSE;
+
+	/* Broadcast: decrement coord_age for ALL monsters within radius */
+	/*
+	 * Then set this monster's command as the new pending command.
+	 * Nearby monsters will pick it up on their next turn.
+	 */
+	for (int i = 1; i < m_max; i++)
+	{
+		monster_type *t_ptr = &m_list[i];
+		if (t_ptr->hp <= 0)
+			continue;
+		int d = distance(my, mx, t_ptr->fy, t_ptr->fx);
+		if (d > COORD_RADIUS)
+			continue;
+
+		/* Monster must be able to "see" the issuer to receive the command */
+		if (!projectable(my, mx, t_ptr->fy, t_ptr->fx))
+			continue;
+
+		/* Smart monsters have 70% chance to obey; dumb monsters 40% */
+		monster_race *tr_ptr = &r_info[t_ptr->r_idx];
+		int obey_chance = (tr_ptr->flags2 & RF2_SMART) ? 70 : 40;
+		if (rand_int(100) >= obey_chance)
+			continue;
+
+		/* Apply command */
+		if (command == COORD_ATTACK)
+		{
+			/* Dumb monsters target the smart monster's known target */
+			if (!(tr_ptr->flags2 & RF2_SMART) && m_ptr->ml)
+			{
+				t_ptr->coord_command = COORD_ATTACK;
+				t_ptr->coord_arg_y = m_ptr->ty;
+				t_ptr->coord_arg_x = m_ptr->tx;
+				t_ptr->coord_issuer = m_idx;
+				t_ptr->coord_age = COORD_MAX_AGE;
+			}
+		}
+		else if (command == COORD_REGROUP)
+		{
+			/* All nearby monsters retreat to a safe position */
+			t_ptr->coord_command = COORD_REGROUP;
+			t_ptr->coord_arg_y = my;
+			t_ptr->coord_arg_x = mx;
+			t_ptr->coord_issuer = m_idx;
+			t_ptr->coord_age = COORD_MAX_AGE;
+		}
+		else if (command == COORD_BARRAGE)
+		{
+			/* All nearby smart monsters advance toward player */
+			if (tr_ptr->flags2 & RF2_SMART)
+			{
+				t_ptr->coord_command = COORD_BARRAGE;
+				t_ptr->coord_arg_y = py;
+				t_ptr->coord_arg_x = px;
+				t_ptr->coord_issuer = m_idx;
+				t_ptr->coord_age = COORD_MAX_AGE;
+			}
+		}
+	}
+
+	/* Update issuer state */
+	m_ptr->coord_command = command;
+	m_ptr->coord_age = COORD_MAX_AGE;
+
+	/* Visual feedback: nearby monsters react */
+	for (int i = 1; i < m_max; i++)
+	{
+		monster_type *t_ptr = &m_list[i];
+		int d = distance(my, mx, t_ptr->fy, t_ptr->fx);
+		if (d <= 3 && t_ptr->ml && player_has_los_bold(my, mx))
+		{
+			char m_name[80];
+			char t_name[80];
+			monster_desc(m_name, m_ptr, 0);
+			monster_desc(t_name, t_ptr, 0);
+
+			switch (command)
+			{
+				case COORD_ATTACK:
+					if (d <= 2)
+						mformat(MSG_NORMAL, "%^s bellows at %^s to attack!", m_name, t_name);
+					break;
+				case COORD_REGROUP:
+					if (d <= 2)
+						mformat(MSG_NORMAL, "%^s orders %^s to fall back!", m_name, t_name);
+					break;
+				case COORD_BARRAGE:
+					if (d <= 2)
+						mformat(MSG_NORMAL, "%^s signals %^s to close in!", m_name, t_name);
+					break;
+			}
+		}
+	}
+
+	return TRUE;
+}
+
+
+/*
+ * Monster Coordination: execute a pending command for this monster.
+ *
+ * Called before standard movement. If a command is active, the monster
+ * adjusts its target and behavior accordingly.
+ *
+ * Returns TRUE if the command was consumed (monster obeyed).
+ */
+static bool execute_coordination(int m_idx)
+{
+	monster_type *m_ptr = &m_list[m_idx];
+	monster_race *r_ptr = &r_info[m_ptr->r_idx];
+
+	/* No command — nothing to do */
+	if (m_ptr->coord_command == COORD_NONE)
+		return FALSE;
+
+	/* Command expired */
+	if (m_ptr->coord_age <= 0)
+	{
+		m_ptr->coord_command = COORD_NONE;
+		return FALSE;
+	}
+
+	/* Decrement age */
+	m_ptr->coord_age--;
+
+	/* Smart monsters mostly ignore commands from others (they issue, not obey) */
+	if (r_ptr->flags2 & RF2_SMART)
+	{
+		/* Smart monsters can still follow COORD_BARRAGE from another smart issuer */
+		if (m_ptr->coord_command == COORD_BARRAGE && m_ptr->coord_issuer > 0)
+		{
+			monster_type *issuer = &m_list[m_ptr->coord_issuer];
+			if (issuer->hp > 0)
+			{
+				/* Smart monster already targets player via get_moves, just advance */
+				m_ptr->ty = m_ptr->coord_arg_y;
+				m_ptr->tx = m_ptr->coord_arg_x;
+				if (m_ptr->coord_age <= 0)
+					m_ptr->coord_command = COORD_NONE;
+				return TRUE;
+			}
+			else
+			{
+				/* Issuer dead — clear command */
+				m_ptr->coord_command = COORD_NONE;
+				return FALSE;
+			}
+		}
+		/* Otherwise let smart monsters ignore commands (they are the commanders) */
+		m_ptr->coord_command = COORD_NONE;
+		return FALSE;
+	}
+
+	/*
+	 * Dumb monster obedience: follow the command.
+	 */
+	switch (m_ptr->coord_command)
+	{
+		case COORD_ATTACK:
+		{
+			/* Move toward the smart monster's target position */
+			int target_y = m_ptr->coord_arg_y;
+			int target_x = m_ptr->coord_arg_x;
+
+			/* If target is empty or invalid, just move toward player */
+			if (target_y == 0 || target_x == 0 ||
+			    !in_bounds(target_y, target_x) ||
+			    cave_m_idx[target_y][target_x] == 0)
+			{
+				m_ptr->ty = p_ptr->py;
+				m_ptr->tx = p_ptr->px;
+			}
+			else
+			{
+				m_ptr->ty = target_y;
+				m_ptr->tx = target_x;
+			}
+			break;
+		}
+
+		case COORD_REGROUP:
+		{
+			/* Retreat away from the player, toward a "safe" position */
+			/* Simple heuristic: move in the opposite direction from the player */
+			int dy = m_ptr->fy - p_ptr->py;
+			int dx = m_ptr->fx - p_ptr->px;
+
+			/* Clamp to avoid huge numbers */
+			if (ABS(dy) > 15) dy = (dy > 0 ? 15 : -15);
+			if (ABS(dx) > 15) dx = (dx > 0 ? 15 : -15);
+
+			/* Find a floor tile in that general direction */
+			int safe_y = m_ptr->fy;
+			int safe_x = m_ptr->fx;
+			for (int step = 1; step <= 5; step++)
+			{
+				int sy = m_ptr->fy + (dy > 0 ? step : (dy < 0 ? -step : 0));
+				int sx = m_ptr->fx + (dx > 0 ? step : (dx < 0 ? -step : 0));
+				if (in_bounds(sy, sx) && cave_floor_bold(sy, sx) && cave_m_idx[sy][sx] == 0)
+				{
+					safe_y = sy;
+					safe_x = sx;
+					break;
+				}
+			}
+			m_ptr->ty = safe_y;
+			m_ptr->tx = safe_x;
+
+			/* Set guard state to ALERT so patrol system takes over */
+			if (m_ptr->mflag & MFLAG_VIEW)
+			{
+				/* Monster is aware — transition to patrol ALERT state */
+			}
+			break;
+		}
+
+		case COORD_BARRAGE:
+		{
+			/* Advance toward player aggressively — already handled by standard AI,
+			 * but override target to ensure smart monsters know about it */
+			m_ptr->ty = p_ptr->py;
+			m_ptr->tx = p_ptr->px;
+			break;
+		}
+
+		case COORD_NONE:
+			return FALSE;
+	}
+
+	/* Command consumed after execution */
+	m_ptr->coord_command = COORD_NONE;
+	return TRUE;
+}
+
+
+/*
  * Elevation bias helper: scores candidate directions for smart monsters.
  * Returns a positive value when moving to (ny, nx) gains elevation relative
  * to the monster's current position.  Climbing higher is strongly preferred
@@ -3979,6 +4267,12 @@ static void process_monster(int m_idx)
 		}
 		else if (!gooddude)
 		{
+			/* Smart monsters may issue coordination commands before casting */
+			if (monster_is_smart && op_ptr->opt[OPT_monster_coordination])
+			{
+				(void) emit_coordination_command(m_idx);
+			}
+
 			if (make_attack_spell(m_idx))
 				return;
 		}
@@ -3987,6 +4281,15 @@ static void process_monster(int m_idx)
 	{
 		if (make_attack_spell(m_idx))
 			return;
+	}
+
+	/* Coordination execution: obey pending commands before patrol/movement */
+	if (op_ptr->opt[OPT_monster_coordination])
+	{
+		if (execute_coordination(m_idx))
+		{
+			/* Command consumed; continue to movement with new target */
+		}
 	}
 
 	/* Patrol AI Hook */

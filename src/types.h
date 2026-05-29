@@ -676,6 +676,13 @@ struct monster_type
 	u32b failed_f6;   /* Bizarre spells that had no effect */
 	bool tactical_retreat; /* True if out of viable spells and trying to lure */
 	s16b failed_target; /* Target index (0 for player, m_idx for NPC) to reset on target change */
+
+	/* --- Monster Coordination System --- */
+	byte coord_command;       /* Pending coordination command (COORD_NONE if none) */
+	s16b coord_arg_y;         /* Command Y parameter */
+	s16b coord_arg_x;         /* Command X parameter */
+	s16b coord_issuer;        /* m_idx of smart monster issuing command (0 = none) */
+	s16b coord_age;           /* Turns since command was issued (expires = 0) */
 };
 
 

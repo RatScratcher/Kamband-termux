@@ -85,3 +85,10 @@ rd_extra: seeds read
 rd_extra: death flag read
 Loaded Turn: 100
 Starting to restore Dungeon...
+rd_savefile_new: start
+Loading a 2.1.10 savefile...
+rd_extra: start
+rd_extra: seeds read
+rd_extra: death flag read
+Loaded Turn: 100
+Starting to restore Dungeon...

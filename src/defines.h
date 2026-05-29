@@ -116,6 +116,20 @@
 #define CORNERING_WEIGHT        5       /* Secondary preference weight for cornering */
 
 /*
+ * Monster Coordination System
+ * Smart monsters issue commands that nearby monsters can obey.
+ */
+#define OPT_monster_coordination   49     /* Enable monster coordination commands */
+
+#define COORD_NONE        0     /* No command pending */
+#define COORD_ATTACK      1     /* Dumb monsters focus on smart monster's target */
+#define COORD_REGROUP     2     /* Nearby monsters retreat to command position */
+#define COORD_BARRAGE     3     /* Smart monster casting - nearby allies advance */
+
+#define COORD_RADIUS      15    /* Max distance to receive commands */
+#define COORD_MAX_AGE     20    /* Turns a command remains active */
+
+/*
  * This value is not currently used
  */
 #define VERSION_EXTRA	0

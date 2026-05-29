@@ -264,6 +264,65 @@ static byte scroll_col[MAX_TITLES];
 
 
 /*
+ * Table-driven tval→flag mapping.
+ * Flags: 0x01 = knows (has_flavor or easy_know), 0x02 = sval-dependent.
+ * Replaces switch(tval) in object_has_flavor() + object_easy_know().
+ */
+static const struct { int tval; byte flags; } tval_flag_table[] = {
+	{ TV_AMULET,     0x01 },
+	{ TV_RING,       0x01 },
+	{ TV_STAFF,      0x01 },
+	{ TV_WAND,       0x01 },
+	{ TV_SCROLL,     0x01 },
+	{ TV_POTION,     0x01 },
+	{ TV_ROD,        0x01 },
+	{ TV_FOOD,       0x03 },
+	{ TV_SPELLBOOK,  0x01 },
+	{ TV_MIMIC_BOOK, 0x01 },
+	{ TV_FLASK,      0x01 },
+	{ TV_JUNK,       0x01 },
+	{ TV_BOTTLE,     0x01 },
+	{ TV_SKELETON,   0x01 },
+	{ TV_SPIKE,      0x01 },
+	{ TV_INGRED,     0x01 },
+	{ TV_TEXT,       0x01 },
+	{ TV_CORPSE,     0x01 },
+};
+#define TV_FLAG_TABLE_SIZE (sizeof(tval_flag_table) / sizeof(tval_flag_table[0]))
+
+/*
+ * Table-driven flavor check. Replaces object_has_flavor() switch.
+ */
+static bool tval_has_flavor(int tval, int sval)
+{
+	size_t i;
+	for (i = 0; i < TV_FLAG_TABLE_SIZE; i++)
+	{
+		if (tval_flag_table[i].tval != tval)
+			continue;
+		if (tval_flag_table[i].flags & 0x02)
+			return (tval == TV_FOOD && sval < SV_FOOD_MIN_FOOD);
+		return (tval_flag_table[i].flags & 0x01);
+	}
+	return (FALSE);
+}
+
+/*
+ * Table-driven easy_know check. Replaces object_easy_know() switch.
+ */
+static bool tval_easy_know(int tval)
+{
+	size_t i;
+	for (i = 0; i < TV_FLAG_TABLE_SIZE; i++)
+	{
+		if (tval_flag_table[i].tval != tval)
+			continue;
+		return (tval_flag_table[i].flags & 0x01);
+	}
+	return (FALSE);
+}
+
+/*
  * Certain items have a flavor
  * This function is used only by "flavor_init()"
  */
@@ -271,32 +330,7 @@ static bool object_has_flavor(int i)
 {
 	object_kind *k_ptr = &k_info[i];
 
-	/* Check for flavor */
-	switch (k_ptr->tval)
-	{
-			/* The standard "flavored" items */
-		case TV_AMULET:
-		case TV_RING:
-		case TV_STAFF:
-		case TV_WAND:
-		case TV_SCROLL:
-		case TV_POTION:
-		case TV_ROD:
-		{
-			return (TRUE);
-		}
-
-			/* Hack -- food SOMETIMES has a flavor */
-		case TV_FOOD:
-		{
-			if (k_ptr->sval < SV_FOOD_MIN_FOOD)
-				return (TRUE);
-			return (FALSE);
-		}
-	}
-
-	/* Assume no flavor */
-	return (FALSE);
+	return (tval_has_flavor(k_ptr->tval, k_ptr->sval));
 }
 
 
@@ -310,199 +344,70 @@ static bool object_easy_know(int i)
 {
 	object_kind *k_ptr = &k_info[i];
 
-	/* Analyze the "tval" */
-	switch (k_ptr->tval)
-	{
-			/* Spellbooks */
-		case TV_SPELLBOOK:
-		case TV_MIMIC_BOOK:
-		{
-			return (TRUE);
-		}
-
-			/* Simple items */
-		case TV_FLASK:
-		case TV_JUNK:
-		case TV_BOTTLE:
-		case TV_SKELETON:
-		case TV_SPIKE:
-		case TV_INGRED:
-		case TV_TEXT:
-		case TV_CORPSE:
-		{
-			return (TRUE);
-		}
-
-			/* All Food, Potions, Scrolls, Rods */
-		case TV_FOOD:
-		case TV_POTION:
-		case TV_SCROLL:
-		case TV_ROD:
-		{
-			return (TRUE);
-		}
-
-			/* Some Rings, Amulets, Lites */
-		case TV_RING:
-		case TV_AMULET:
-		case TV_LITE:
-		{
-			if (k_ptr->flags3 & (TR3_EASY_KNOW))
-				return (TRUE);
-			return (FALSE);
-		}
-	}
-
-	/* Nope */
-	return (FALSE);
+	return (tval_easy_know(k_ptr->tval));
 }
 
 
 /*
- * Hack -- prepare the default object attr codes by tval
+ * Table-driven default object attr codes by tval.
+ * Replaces previous switch(tval) block (22 tval→byte mappings).
  *
  * XXX XXX XXX Off-load to "pref.prf" file
  */
+static const struct { int tval; byte attr; } tval_attr_table[] = {
+	{ TV_SKELETON, TERM_WHITE },
+	{ TV_BOTTLE,   TERM_WHITE },
+	{ TV_CORPSE,   TERM_WHITE },
+	{ TV_JUNK,     TERM_WHITE },
+	{ TV_CHEST,    TERM_SLATE },
+	{ TV_SHOT,     TERM_L_UMBER },
+	{ TV_BOLT,     TERM_L_UMBER },
+	{ TV_ARROW,    TERM_L_UMBER },
+	{ TV_LITE,     TERM_YELLOW },
+	{ TV_SPIKE,    TERM_SLATE },
+	{ TV_BOW,      TERM_UMBER },
+	{ TV_DIGGING,  TERM_SLATE },
+	{ TV_HAFTED,   TERM_L_WHITE },
+	{ TV_POLEARM,  TERM_L_WHITE },
+	{ TV_SWORD,    TERM_L_WHITE },
+	{ TV_BOOTS,    TERM_L_UMBER },
+	{ TV_GLOVES,   TERM_L_UMBER },
+	{ TV_CROWN,    TERM_L_UMBER },
+	{ TV_HELM,     TERM_L_UMBER },
+	{ TV_SHIELD,   TERM_L_UMBER },
+	{ TV_CLOAK,    TERM_L_UMBER },
+	{ TV_SOFT_ARMOR, TERM_SLATE },
+	{ TV_HARD_ARMOR, TERM_SLATE },
+	{ TV_DRAG_ARMOR, TERM_SLATE },
+	{ TV_AMULET,   TERM_ORANGE },
+	{ TV_RING,     TERM_RED },
+	{ TV_INGRED,   TERM_RED },
+	{ TV_STAFF,    TERM_L_UMBER },
+	{ TV_WAND,     TERM_L_GREEN },
+	{ TV_ROD,      TERM_L_WHITE },
+	{ TV_UNSTABLE_SCROLL, TERM_VIOLET },
+	{ TV_SCROLL,   TERM_WHITE },
+	{ TV_POTION,   TERM_L_BLUE },
+	{ TV_FLASK,    TERM_YELLOW },
+	{ TV_FOOD,     TERM_L_UMBER },
+	{ TV_SPELLBOOK, TERM_L_RED },
+	{ TV_RANDART,  TERM_YELLOW },
+	{ TV_MIMIC_BOOK, TERM_L_GREEN },
+	{ TV_TEXT,     TERM_ORANGE },
+};
+#define TV_ATTR_TABLE_SIZE (sizeof(tval_attr_table) / sizeof(tval_attr_table[0]))
+
+/*
+ * Table-driven default object attr codes by tval (inline accessor).
+ */
 static byte default_tval_to_attr(int tval)
 {
-	switch (tval)
+	size_t i;
+	for (i = 0; i < TV_ATTR_TABLE_SIZE; i++)
 	{
-		case TV_SKELETON:
-		case TV_BOTTLE:
-		case TV_CORPSE:
-		case TV_JUNK:
-		{
-			return (TERM_WHITE);
-		}
-
-		case TV_CHEST:
-		{
-			return (TERM_SLATE);
-		}
-
-		case TV_SHOT:
-		case TV_BOLT:
-		case TV_ARROW:
-		{
-			return (TERM_L_UMBER);
-		}
-
-		case TV_LITE:
-		{
-			return (TERM_YELLOW);
-		}
-
-		case TV_SPIKE:
-		{
-			return (TERM_SLATE);
-		}
-
-		case TV_BOW:
-		{
-			return (TERM_UMBER);
-		}
-
-		case TV_DIGGING:
-		{
-			return (TERM_SLATE);
-		}
-
-		case TV_HAFTED:
-		case TV_POLEARM:
-		case TV_SWORD:
-		{
-			return (TERM_L_WHITE);
-		}
-
-		case TV_BOOTS:
-		case TV_GLOVES:
-		case TV_CROWN:
-		case TV_HELM:
-		case TV_SHIELD:
-		case TV_CLOAK:
-		{
-			return (TERM_L_UMBER);
-		}
-
-		case TV_SOFT_ARMOR:
-		case TV_HARD_ARMOR:
-		case TV_DRAG_ARMOR:
-		{
-			return (TERM_SLATE);
-		}
-
-		case TV_AMULET:
-		{
-			return (TERM_ORANGE);
-		}
-
-		case TV_RING:
-		case TV_INGRED:
-		{
-			return (TERM_RED);
-		}
-
-		case TV_STAFF:
-		{
-			return (TERM_L_UMBER);
-		}
-
-		case TV_WAND:
-		{
-			return (TERM_L_GREEN);
-		}
-
-		case TV_ROD:
-		{
-			return (TERM_L_WHITE);
-		}
-
-		case TV_UNSTABLE_SCROLL:
-		{
-			return (TERM_VIOLET);
-		}
-
-		case TV_SCROLL:
-		{
-			return (TERM_WHITE);
-		}
-
-		case TV_POTION:
-		{
-			return (TERM_L_BLUE);
-		}
-
-		case TV_FLASK:
-		{
-			return (TERM_YELLOW);
-		}
-
-		case TV_FOOD:
-		{
-			return (TERM_L_UMBER);
-		}
-
-		case TV_SPELLBOOK:
-		{
-			return (TERM_L_RED);
-		}
-
-		case TV_RANDART:
-		{
-			return (TERM_YELLOW);
-		}
-
-		case TV_MIMIC_BOOK:
-		{
-			return TERM_L_GREEN;
-		}
-
-		case TV_TEXT:
-		{
-			return TERM_ORANGE;
-		}
+		if (tval_attr_table[i].tval == tval)
+			return (tval_attr_table[i].attr);
 	}
-
 	return (TERM_WHITE);
 }
 
@@ -2555,200 +2460,81 @@ bool item_activation(object_type * o_ptr, char *buff)
 
 
 /*
+ * Table-driven damage_status tval→description matrix.
+ * Rows: 6 damage levels (100, 80, 60, 40, 20, 0)
+ * Cols: 3 tval groups — Food, Items, Books
+ * Replaces 7 nested switch(tv) blocks (~380 lines).
+ */
+static const cptr damage_table[6][3] = {
+	/* foo>=100 */  { "fresh",          "undamaged",      "undamaged" },
+	/* foo>=80 */   { "a little stale", "a little scratched", "a little crumpled" },
+	/* foo>=60 */   { "stale",          "scratched",      "crumpled" },
+	/* foo>=40 */   { "a little rotten","greatly scratched", "a little ripped" },
+	/* foo>=20 */   { "rotten",         "bent out of shape", "ripped" },
+	/* foo>=0 */    { "to be filled with maggots", "cracked in places", "ripped to shreds" },
+};
+
+/*
+ * Table-driven helper: maps tval→damage category index.
+ * 0=Food, 1=Item, 2=Book.
+ */
+static int tval_damage_cat(int tval)
+{
+	switch (tval)
+	{
+		case TV_FOOD:
+		case TV_CORPSE:
+			return 0;
+		case TV_SKELETON:
+		case TV_BOTTLE:
+		case TV_JUNK:
+		case TV_CHEST:
+		case TV_LITE:
+		case TV_AMULET:
+		case TV_RING:
+		case TV_STAFF:
+		case TV_WAND:
+		case TV_ROD:
+		case TV_FLASK:
+			return 1;
+		case TV_SPELLBOOK:
+		case TV_SCROLL:
+		case TV_UNSTABLE_SCROLL:
+		case TV_MIMIC_BOOK:
+		case TV_TEXT:
+			return 2;
+		default:
+			return -1;
+	}
+}
+
+/*
  * Describe damage status of an object for humans to see.
  */
 cptr damage_status(object_type * o_ptr)
 {
 	int foo = (100 * o_ptr->chp) / o_ptr->mhp;
 	int tv = o_ptr->tval;
+	int cat = tval_damage_cat(tv);
 
+	if (cat < 0)
+		return NULL;
 
 	if (foo >= 100)
-	{
-		switch (tv)
-		{
-			case TV_FOOD:
-			case TV_CORPSE:
-				return "fresh";
-
-			default:
-				return "undamaged";
-		}
-
-	}
+		return damage_table[0][cat];
 	else if (foo >= 80)
-	{
-		switch (tv)
-		{
-			case TV_FOOD:
-			case TV_CORPSE:
-				return "a little stale";
-
-			case TV_SKELETON:
-			case TV_BOTTLE:
-			case TV_JUNK:
-			case TV_CHEST:
-			case TV_LITE:
-			case TV_AMULET:
-			case TV_RING:
-			case TV_STAFF:
-			case TV_WAND:
-			case TV_ROD:
-			case TV_FLASK:
-				return "a little scratched";
-
-			case TV_SPELLBOOK:
-			case TV_SCROLL:
-			case TV_UNSTABLE_SCROLL:
-			case TV_MIMIC_BOOK:
-			case TV_TEXT:
-				return "a little crumpled";
-
-			default:
-				return "slightly used";
-		}
-
-	}
+		return damage_table[1][cat];
 	else if (foo >= 60)
-	{
-		switch (tv)
-		{
-			case TV_FOOD:
-			case TV_CORPSE:
-				return "stale";
-
-			case TV_SKELETON:
-			case TV_BOTTLE:
-			case TV_JUNK:
-			case TV_CHEST:
-			case TV_LITE:
-			case TV_AMULET:
-			case TV_RING:
-			case TV_STAFF:
-			case TV_WAND:
-			case TV_ROD:
-			case TV_FLASK:
-				return "scratched";
-
-			case TV_SPELLBOOK:
-			case TV_SCROLL:
-			case TV_UNSTABLE_SCROLL:
-			case TV_MIMIC_BOOK:
-			case TV_TEXT:
-				return "crumpled";
-
-			default:
-				return "a little scratched";
-		}
-
-	}
+		return damage_table[2][cat];
 	else if (foo >= 40)
-	{
-		switch (tv)
-		{
-			case TV_FOOD:
-			case TV_CORPSE:
-				return "a little rotten";
-				break;
-
-			case TV_SKELETON:
-			case TV_BOTTLE:
-			case TV_JUNK:
-			case TV_CHEST:
-			case TV_LITE:
-			case TV_AMULET:
-			case TV_RING:
-			case TV_STAFF:
-			case TV_WAND:
-			case TV_ROD:
-			case TV_FLASK:
-				return "greatly scratched";
-
-			case TV_SPELLBOOK:
-			case TV_SCROLL:
-			case TV_UNSTABLE_SCROLL:
-			case TV_MIMIC_BOOK:
-			case TV_TEXT:
-				return "a little ripped";
-
-			default:
-				return "dented";
-		}
-
-	}
+		return damage_table[3][cat];
 	else if (foo >= 20)
-	{
-		switch (tv)
-		{
-			case TV_FOOD:
-			case TV_CORPSE:
-				return "rotten";
-
-			case TV_SPELLBOOK:
-			case TV_SCROLL:
-			case TV_UNSTABLE_SCROLL:
-			case TV_MIMIC_BOOK:
-			case TV_TEXT:
-				return "ripped";
-
-			case TV_SKELETON:
-			case TV_BOTTLE:
-			case TV_JUNK:
-			case TV_CHEST:
-			case TV_LITE:
-			case TV_AMULET:
-			case TV_RING:
-			case TV_STAFF:
-			case TV_WAND:
-			case TV_ROD:
-			case TV_FLASK:
-				return "bent out of shape";
-
-			default:
-				return "damaged";
-		}
-
-	}
+		return damage_table[4][cat];
 	else if (foo >= 0)
-	{
-		switch (tv)
-		{
-			case TV_FOOD:
-			case TV_CORPSE:
-				return "to be filled with maggots";
-
-			case TV_SPELLBOOK:
-			case TV_SCROLL:
-			case TV_UNSTABLE_SCROLL:
-			case TV_MIMIC_BOOK:
-			case TV_TEXT:
-				return "ripped to shreds";
-
-			case TV_SKELETON:
-			case TV_BOTTLE:
-			case TV_JUNK:
-			case TV_CHEST:
-			case TV_LITE:
-			case TV_AMULET:
-			case TV_RING:
-			case TV_STAFF:
-			case TV_WAND:
-			case TV_ROD:
-			case TV_FLASK:
-				return "cracked in places";
-
-			default:
-				return "greatly damaged";
-		}
-	}
+		return damage_table[5][cat];
 
 	return NULL;
 }
-
-
-
-
-
 
 /*
  * Describe a "fully identified" item
@@ -3243,78 +3029,49 @@ void identify_fully_aux(object_type * o_ptr)
 
 
 /*
- * Determine which equipment slot (if any) an item likes
+ * Table-driven tval→equipment slot mapping.
+ * Replaces previous switch(tval) block (12 tval→slot mappings + 1 special).
+ */
+static const struct { int tval; byte slot; } tval_slot_table[] = {
+	{ TV_DIGGING,  EQUIP_WIELD },
+	{ TV_HAFTED,   EQUIP_WIELD },
+	{ TV_POLEARM,  EQUIP_WIELD },
+	{ TV_SWORD,    EQUIP_WIELD },
+	{ TV_BOW,      EQUIP_BOW },
+	{ TV_AMULET,   EQUIP_NECK },
+	{ TV_LITE,     EQUIP_LITE },
+	{ TV_DRAG_ARMOR, EQUIP_BODY },
+	{ TV_HARD_ARMOR, EQUIP_BODY },
+	{ TV_SOFT_ARMOR, EQUIP_BODY },
+	{ TV_CLOAK,    EQUIP_OUTER },
+	{ TV_SHIELD,   EQUIP_ARM },
+	{ TV_CROWN,    EQUIP_HEAD },
+	{ TV_HELM,     EQUIP_HEAD },
+	{ TV_GLOVES,   EQUIP_HANDS },
+	{ TV_BOOTS,    EQUIP_FEET },
+};
+#define TV_SLOT_TABLE_SIZE (sizeof(tval_slot_table) / sizeof(tval_slot_table[0]))
+
+/*
+ * Determine which equipment slot (if any) an item likes.
  */
 s16b wield_slot(object_type * o_ptr)
 {
-	/* Slot for equipment */
-	switch (o_ptr->tval)
+	size_t i;
+
+	/* Special case: rings prefer right hand */
+	if (o_ptr->tval == TV_RING)
 	{
-		case TV_DIGGING:
-		case TV_HAFTED:
-		case TV_POLEARM:
-		case TV_SWORD:
-		{
-			return (EQUIP_WIELD);
-		}
+		if (!equipment[EQUIP_RIGHT])
+			return (EQUIP_RIGHT);
+		return (EQUIP_LEFT);
+	}
 
-		case TV_BOW:
-		{
-			return (EQUIP_BOW);
-		}
-
-		case TV_RING:
-		{
-			/* Use the right hand first */
-			if (!equipment[EQUIP_RIGHT])
-				return (EQUIP_RIGHT);
-
-			/* Use the left hand for swapping (by default) */
-			return (EQUIP_LEFT);
-		}
-
-		case TV_AMULET:
-		{
-			return (EQUIP_NECK);
-		}
-
-		case TV_LITE:
-		{
-			return (EQUIP_LITE);
-		}
-
-		case TV_DRAG_ARMOR:
-		case TV_HARD_ARMOR:
-		case TV_SOFT_ARMOR:
-		{
-			return (EQUIP_BODY);
-		}
-
-		case TV_CLOAK:
-		{
-			return (EQUIP_OUTER);
-		}
-
-		case TV_SHIELD:
-		{
-			return (EQUIP_ARM);
-		}
-
-		case TV_CROWN:
-		case TV_HELM:
-		{
-			return (EQUIP_HEAD);
-		}
-
-		case TV_GLOVES:
-		{
-			return (EQUIP_HANDS);
-		}
-
-		case TV_BOOTS:
-		{
-			return (EQUIP_FEET);
-		}
+	/* Table-driven lookup */
+	for (i = 0; i < TV_SLOT_TABLE_SIZE; i++)
+	{
+		if (tval_slot_table[i].tval == o_ptr->tval)
+			return ((s16b)tval_slot_table[i].slot);
 	}
 
 	/* No slot available */

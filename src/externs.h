@@ -64,7 +64,7 @@ extern cptr deity_affiliation[29];
 extern deity deity_info[MAX_GODS];
 extern shape shape_info[MAX_SHAPES];
 extern cli_comm cli_info[MAX_COMMANDS];
-extern cptr mutation_names[MAX_MUTS][3];
+extern const mutation_type mutation_info[MAX_MUTS];
 extern material materials[STUFF_MAX];
 extern byte chest_traps[64];
 extern cptr player_title[MAX_CLASS][PY_MAX_LEVEL / 5];
@@ -454,7 +454,7 @@ extern void do_cmd_pray(void);
 extern void trigger_unstable_effect(int effect_id, bool stabilized);
 
 extern bool cause_spell_effect(spell * s_ptr);
-extern void spell_generate_new(int plev);
+extern bool spell_generate_new(int plev);
 extern int spell_chance(spell * rspell);
 extern spell *select_spell(bool quick);
 extern void do_cmd_cast_power(void);

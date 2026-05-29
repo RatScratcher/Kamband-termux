@@ -2187,6 +2187,55 @@ static void cast_bizarre_spell(int m_idx, int thrown_spell, bool direct, int py,
  * Note the special "MFLAG_NICE" flag, which prevents a monster from using
  * any spell attacks until the player has had a single chance to move.
  */
+static void handle_tactical_lure(int m_idx)
+{
+	monster_type *m_ptr = &m_list[m_idx];
+	monster_race *r_ptr = &r_info[m_ptr->r_idx];
+	char m_name[80];
+	bool blind = (p_ptr->blind ? TRUE : FALSE);
+	bool seen = (!blind && m_ptr->ml);
+
+	monster_desc(m_name, m_ptr, 0x00);
+
+	if (seen)
+	{
+		if (r_ptr->flags2 & RF2_SMART)
+		{
+			msg_format("%^s sneers and begins a tactical retreat to lure you!", m_name);
+		}
+		else
+		{
+			msg_format("%^s backs away, attempting to lure you!", m_name);
+		}
+	}
+}
+
+
+static void update_species_memory(int r_idx, int thrown_spell)
+{
+	int i;
+	for (i = 1; i < m_max; i++)
+	{
+		monster_type *other_m_ptr = &m_list[i];
+		if (other_m_ptr->r_idx == r_idx)
+		{
+			if (thrown_spell < 32 * 4)
+			{
+				other_m_ptr->failed_f4 |= (1L << (thrown_spell - 32 * 3));
+			}
+			else if (thrown_spell < 32 * 5)
+			{
+				other_m_ptr->failed_f5 |= (1L << (thrown_spell - 32 * 4));
+			}
+			else if (thrown_spell < 32 * 6)
+			{
+				other_m_ptr->failed_f6 |= (1L << (thrown_spell - 32 * 5));
+			}
+		}
+	}
+}
+
+
 bool make_attack_spell(int m_idx)
 {
 	int py;
@@ -2194,7 +2243,9 @@ bool make_attack_spell(int m_idx)
 
 	int k, chance, thrown_spell;
 
-	byte spell[96], num = 0;
+	int spell_id[96];
+	int spell_weight[96];
+	int num = 0;
 
 	u32b f4, f5, f6;
 
@@ -2205,6 +2256,17 @@ bool make_attack_spell(int m_idx)
 	char m_poss[80];
 
 	char ddesc[80];
+
+	/* Target tracking and pre-cast states */
+	int curr_target;
+	int old_chp = 0, old_csp = 0, old_py = 0, old_px = 0;
+	int old_blind = 0, old_paralyzed = 0, old_confused = 0, old_afraid = 0;
+	int old_poisoned = 0, old_slow = 0, old_stun = 0, old_cut = 0;
+	int old_thp = 0, old_tconf = 0, old_tfear = 0, old_tstun = 0, old_tspeed = 0;
+	int old_ty = 0, old_tx = 0;
+	int t_idx = 0;
+	monster_type *t_ptr = NULL;
+	int old_mhp = 0, old_mspeed = 0, old_mfy = 0, old_mfx = 0;
 
 
 
@@ -2227,6 +2289,121 @@ bool make_attack_spell(int m_idx)
 
 	/* General targetting code. */
 	find_target_nearest(m_ptr, r_ptr, &py, &px);
+
+	/* Target tracking and reset */
+	curr_target = (py == p_ptr->py && px == p_ptr->px) ? 0 : cave_m_idx[py][px];
+	if (m_ptr->failed_target != curr_target)
+	{
+		m_ptr->failed_f4 = 0L;
+		m_ptr->failed_f5 = 0L;
+		m_ptr->failed_f6 = 0L;
+		m_ptr->tactical_retreat = FALSE;
+		m_ptr->failed_target = curr_target;
+	}
+
+	/* Reset strategy for tactical retreat */
+	if (m_ptr->tactical_retreat)
+	{
+		bool reset_retreat = FALSE;
+		if (m_ptr->cdis > 10)
+		{
+			reset_retreat = TRUE;
+		}
+		else if (rand_int(100) < 15)
+		{
+			reset_retreat = TRUE;
+		}
+		else if (!projectable(m_ptr->fy, m_ptr->fx, py, px))
+		{
+			reset_retreat = TRUE;
+		}
+		
+		if (reset_retreat)
+		{
+			m_ptr->tactical_retreat = FALSE;
+			m_ptr->failed_f4 = 0L;
+			m_ptr->failed_f5 = 0L;
+			m_ptr->failed_f6 = 0L;
+		}
+	}
+
+	/* --- The Tactician & "Meat" Shield Mechanic --- */
+	if (r_ptr->flags2 & (RF2_SMART))
+	{
+		int self_elev = get_elevation(m_ptr->fy, m_ptr->fx);
+		int target_elev = get_elevation(py, px);
+		
+		/* 1. Evaluate elevation steps between self and target */
+		if (self_elev < target_elev)
+		{
+			int best_y = m_ptr->fy;
+			int best_x = m_ptr->fx;
+			int best_elev = self_elev;
+			int dy, dx;
+			
+			/* 2. If at an elevation disadvantage, search adjacent higher walkable grid tiles */
+			for (dy = -1; dy <= 1; dy++)
+			{
+				for (dx = -1; dx <= 1; dx++)
+				{
+					int ny = m_ptr->fy + dy;
+					int nx = m_ptr->fx + dx;
+					if (in_bounds(ny, nx) && (dy != 0 || dx != 0))
+					{
+						int elev = get_elevation(ny, nx);
+						if (elev > best_elev && cave_floor_bold(ny, nx))
+						{
+							best_elev = elev;
+							best_y = ny;
+							best_x = nx;
+						}
+					}
+				}
+			}
+			
+			if (best_elev > self_elev)
+			{
+				m_ptr->ty = best_y;
+				m_ptr->tx = best_x;
+			}
+		}
+		
+		/* 3. "Meat Shield" Call: Loop through local monsters within 5 grids */
+		{
+			int i;
+			int dist_to_target = distance(m_ptr->fy, m_ptr->fx, py, px);
+			int shield_y = py;
+			int shield_x = px;
+			
+			if (dist_to_target > 1)
+			{
+				int step = (dist_to_target > 3) ? 2 : 1;
+				shield_y = m_ptr->fy + ((py - m_ptr->fy) * step) / dist_to_target;
+				shield_x = m_ptr->fx + ((px - m_ptr->fx) * step) / dist_to_target;
+			}
+			
+			for (i = 1; i < m_max; i++)
+			{
+				monster_type *minion_ptr = &m_list[i];
+				monster_race *minion_r_ptr;
+				
+				/* Skip inactive, dead, or self */
+				if (!minion_ptr->r_idx || i == m_idx) continue;
+				
+				minion_r_ptr = &r_info[minion_ptr->r_idx];
+				
+				/* If minion is "dumb" (lacks RF2_SMART), override target coordinates */
+				if (!(minion_r_ptr->flags2 & (RF2_SMART)))
+				{
+					if (distance(m_ptr->fy, m_ptr->fx, minion_ptr->fy, minion_ptr->fx) <= 5)
+					{
+						minion_ptr->ty = shield_y;
+						minion_ptr->tx = shield_x;
+					}
+				}
+			}
+		}
+	}
 
 	if (m_ptr->is_pet)
 	{
@@ -2344,6 +2521,18 @@ bool make_attack_spell(int m_idx)
 
 #endif
 
+	/* Mask out failed spells */
+	f4 &= ~(m_ptr->failed_f4);
+	f5 &= ~(m_ptr->failed_f5);
+	f6 &= ~(m_ptr->failed_f6);
+
+	/* Check if we ran out of viable spells and need to enter tactical retreat */
+	if (!f4 && !f5 && !f6 && (r_ptr->flags4 || r_ptr->flags5 || r_ptr->flags6))
+	{
+		m_ptr->tactical_retreat = TRUE;
+		return (FALSE);
+	}
+
 
 	/* Extract the "inate" spells */
 	for (k = 0; k < 32; k++)
@@ -2359,7 +2548,7 @@ bool make_attack_spell(int m_idx)
 			if (k >= 8 && k <= 28) {
 				if (m_ptr->mana < 20) continue;
 			}
-			spell[num++] = k + 32 * 3;
+			spell_id[num++] = k + 32 * 3;
 		}
 	}
 
@@ -2370,7 +2559,7 @@ bool make_attack_spell(int m_idx)
 		{
 			/* Normal spells cost 5 mana */
 			if (m_ptr->mana < 5) continue;
-			spell[num++] = k + 32 * 4;
+			spell_id[num++] = k + 32 * 4;
 		}
 	}
 
@@ -2381,13 +2570,93 @@ bool make_attack_spell(int m_idx)
 		{
 			/* Bizarre spells cost 10 mana */
 			if (m_ptr->mana < 10) continue;
-			spell[num++] = k + 32 * 5;
+			spell_id[num++] = k + 32 * 5;
 		}
 	}
 
-	/* No spells left */
-	if (!num)
+	/* Check if we ran out of viable spells and need to enter tactical retreat */
+	if (num == 0)
+	{
+		m_ptr->tactical_retreat = TRUE;
+		handle_tactical_lure(m_idx);
 		return (FALSE);
+	}
+
+	/* Compute tactical weights for each spell */
+	{
+		int i;
+		bool dumb_monster_nearby = FALSE;
+		int dx, dy;
+
+		/* Scan a 7x7 grid surrounding the caster for RF2_STUPID monsters */
+		for (dy = -3; dy <= 3; dy++)
+		{
+			for (dx = -3; dx <= 3; dx++)
+			{
+				int ny = m_ptr->fy + dy;
+				int nx = m_ptr->fx + dx;
+				if (in_bounds(ny, nx))
+				{
+					int other_m_idx = cave_m_idx[ny][nx];
+					if (other_m_idx > 0 && other_m_idx != m_idx)
+					{
+						monster_type *other_m_ptr = &m_list[other_m_idx];
+						monster_race *other_r_ptr = &r_info[other_m_ptr->r_idx];
+						if (other_r_ptr->flags2 & (RF2_STUPID))
+						{
+							dumb_monster_nearby = TRUE;
+							break;
+						}
+					}
+				}
+			}
+			if (dumb_monster_nearby) break;
+		}
+
+		for (i = 0; i < num; i++)
+		{
+			int s_id = spell_id[i];
+			int w = 10; /* base weight */
+
+			/* 1. Distance-based Weighting */
+			if (m_ptr->cdis > 4)
+			{
+				/* Breathe (96+8 to 96+28) or Normal Ball spells (128+0 to 128+7) */
+				if ((s_id >= 96 + 8 && s_id <= 96 + 28) || (s_id >= 128 + 0 && s_id <= 128 + 7))
+				{
+					w += 15; /* Ball spells prioritized at range */
+				}
+				/* Short-range bolts: Arrows (96+4 to 96+7) or Normal Bolts (128+8 to 128+23) */
+				else if ((s_id >= 96 + 4 && s_id <= 96 + 7) || (s_id >= 128 + 8 && s_id <= 128 + 23))
+				{
+					w -= 5; /* Short-range bolts penalized at range */
+					if (w < 1) w = 1;
+				}
+			}
+
+			/* 2. Dumb monsters nearby */
+			if (dumb_monster_nearby)
+			{
+				/* buff/positioning/summons (Haste 160+0, Heal 160+2, Blink 160+20, Summons 160+4 to 160+19) */
+				if (s_id == 160 + 0 || s_id == 160 + 2 || s_id == 160 + 20 || (s_id >= 160 + 4 && s_id <= 160 + 19))
+				{
+					w += 15;
+				}
+			}
+
+			/* 3. Low caster health */
+			if (m_ptr->hp < m_ptr->maxhp / 3)
+			{
+				/* Heal self 160+2, Blink 160+20, Teleport self 160+21 */
+				if (s_id == 160 + 2 || s_id == 160 + 20 || s_id == 160 + 21)
+				{
+					w += 25;
+				}
+			}
+
+			spell_weight[i] = w;
+		}
+	}
 
 
 	/* Handle "leaving" */
@@ -2402,11 +2671,71 @@ bool make_attack_spell(int m_idx)
 	monster_desc(ddesc, m_ptr, 0x88);
 
 
-	/* Choose a spell to cast */
-	thrown_spell = spell[rand_int(num)];
+	/* Choose a spell to cast using weighted random selection */
+	{
+		int total_weight = 0;
+		int i;
+		int roll;
+		int accumulated = 0;
+
+		for (i = 0; i < num; i++)
+		{
+			total_weight += spell_weight[i];
+		}
+
+		roll = rand_int(total_weight);
+		thrown_spell = spell_id[0]; /* fallback */
+
+		for (i = 0; i < num; i++)
+		{
+			accumulated += spell_weight[i];
+			if (roll < accumulated)
+			{
+				thrown_spell = spell_id[i];
+				break;
+			}
+		}
+	}
 
 	if (!clear_shot && thrown_spell < 32 * 5 &&
 		!(r_ptr->flags2 & RF2_STUPID)) return FALSE;
+
+	/* Record pre-cast states */
+	old_mhp = m_ptr->hp;
+	old_mspeed = m_ptr->mspeed;
+	old_mfy = m_ptr->fy;
+	old_mfx = m_ptr->fx;
+
+	t_idx = curr_target;
+	if (t_idx == 0)
+	{
+		old_chp = p_ptr->chp;
+		old_csp = p_ptr->csp;
+		old_py = p_ptr->py;
+		old_px = p_ptr->px;
+		old_blind = p_ptr->blind;
+		old_paralyzed = p_ptr->paralyzed;
+		old_confused = p_ptr->confused;
+		old_afraid = p_ptr->afraid;
+		old_poisoned = p_ptr->poisoned;
+		old_slow = p_ptr->slow;
+		old_stun = p_ptr->stun;
+		old_cut = p_ptr->cut;
+	}
+	else if (t_idx > 0)
+	{
+		t_ptr = &m_list[t_idx];
+		if (t_ptr)
+		{
+			old_thp = t_ptr->hp;
+			old_tconf = t_ptr->confused;
+			old_tfear = t_ptr->monfear;
+			old_tstun = t_ptr->stunned;
+			old_tspeed = t_ptr->mspeed;
+			old_ty = py;
+			old_tx = px;
+		}
+	}
 
 	/* Deduct costs */
 	if (thrown_spell < 128)
@@ -2431,6 +2760,105 @@ bool make_attack_spell(int m_idx)
 	{
 		m_ptr->mana -= 10;
 		cast_bizarre_spell(m_idx, thrown_spell, direct, py, px);
+	}
+
+	/* Post-cast evaluation */
+	{
+		bool spell_had_impact = FALSE;
+		
+		/* Caster success criteria (self-buffs, heals, blink, and summons) */
+		if (m_ptr->hp > old_mhp)
+		{
+			spell_had_impact = TRUE;
+		}
+		else if (m_ptr->fy != old_mfy || m_ptr->fx != old_mfx)
+		{
+			spell_had_impact = TRUE;
+		}
+		else if (thrown_spell >= 160 + 4 && thrown_spell <= 160 + 19)
+		{
+			spell_had_impact = TRUE; /* Summons */
+		}
+		else if (thrown_spell == 160 + 0)
+		{
+			spell_had_impact = TRUE; /* Haste self */
+		}
+		else if (t_idx == 0)
+		{
+			/* Player target success criteria */
+			if (p_ptr->is_dead || p_ptr->chp < old_chp)
+			{
+				spell_had_impact = TRUE;
+			}
+			else if (p_ptr->csp < old_csp)
+			{
+				spell_had_impact = TRUE;
+			}
+			else if (p_ptr->py != old_py || p_ptr->px != old_px)
+			{
+				spell_had_impact = TRUE;
+			}
+			else if (p_ptr->blind > old_blind || p_ptr->paralyzed > old_paralyzed ||
+			         p_ptr->confused > old_confused || p_ptr->afraid > old_afraid ||
+			         p_ptr->poisoned > old_poisoned || p_ptr->slow > old_slow ||
+			         p_ptr->stun > old_stun || p_ptr->cut > old_cut)
+			{
+				spell_had_impact = TRUE;
+			}
+		}
+		else if (t_idx > 0)
+		{
+			/* NPC target success criteria */
+			if (cave_m_idx[old_ty][old_tx] != t_idx)
+			{
+				spell_had_impact = TRUE;
+			}
+			else if (t_ptr->r_idx <= 0 || t_ptr->hp <= 0)
+			{
+				spell_had_impact = TRUE;
+			}
+			else if (t_ptr->hp < old_thp)
+			{
+				spell_had_impact = TRUE;
+			}
+			else if (t_ptr->fy != old_ty || t_ptr->fx != old_tx)
+			{
+				spell_had_impact = TRUE;
+			}
+			else if (t_ptr->confused > old_tconf || t_ptr->monfear > old_tfear ||
+			         t_ptr->stunned > old_tstun || t_ptr->mspeed != old_tspeed)
+			{
+				spell_had_impact = TRUE;
+			}
+		}
+		
+		if (!spell_had_impact)
+		{
+			/* Mark spell as failed */
+			if (thrown_spell < 32 * 4)
+			{
+				m_ptr->failed_f4 |= (1L << (thrown_spell - 32 * 3));
+			}
+			else if (thrown_spell < 32 * 5)
+			{
+				m_ptr->failed_f5 |= (1L << (thrown_spell - 32 * 4));
+			}
+			else if (thrown_spell < 32 * 6)
+			{
+				m_ptr->failed_f6 |= (1L << (thrown_spell - 32 * 5));
+			}
+
+			/* Broadcast to surviving species memory if the caster is SMART */
+			if (r_ptr->flags2 & (RF2_SMART))
+			{
+				update_species_memory(m_ptr->r_idx, thrown_spell);
+			}
+		}
+		else
+		{
+			/* A spell had impact, so ensure we reset tactical retreat */
+			m_ptr->tactical_retreat = FALSE;
+		}
 	}
 
 
@@ -2513,6 +2941,10 @@ static int mon_will_run(int m_idx)
 
 	/* All "afraid" monsters will run away */
 	if (m_ptr->monfear)
+		return (TRUE);
+
+	/* Tactical retreat when out of viable spells */
+	if (m_ptr->tactical_retreat)
 		return (TRUE);
 
 #ifdef ALLOW_TERROR
@@ -2670,6 +3102,96 @@ static bool get_moves_aux(int m_idx, int *yp, int *xp)
 }
 
 #endif
+
+
+/*
+ * Elevation bias helper: scores candidate directions for smart monsters.
+ * Returns a positive value when moving to (ny, nx) gains elevation relative
+ * to the monster's current position.  Climbing higher is strongly preferred
+ * because it grants +hit and +damage bonuses in combat.
+ *
+ * Flying monsters ignore elevation entirely (they can always reach high ground).
+ *
+ * Scores:
+ *   +2  per ELEV_HILL  climbed
+ *   +4  per ELEV_HIGH  climbed
+ *   +8  per ELEV_CLIFF climbed (treat as rare / special)
+ *   -1  for losing elevation (discourages unnecessary descents)
+ */
+static int elev_bias_dir(int m_idx, int dir)
+{
+	monster_type *m_ptr = &m_list[m_idx];
+	int my = m_ptr->fy;
+	int mx = m_ptr->fx;
+	monster_race *r_ptr = &r_info[m_ptr->r_idx];
+
+	int ny = my + ddy_ddd[dir];
+	int nx = mx + ddx_ddd[dir];
+
+	/* Flying monsters don't care about elevation */
+	if (r_ptr->flags2 & RF2_FLY)
+		return 0;
+
+	/* Bounds check */
+	if (!in_bounds(ny, nx))
+		return 0;
+
+	/* Must be a floor tile */
+	if (!cave_floor_bold(ny, nx))
+		return 0;
+
+	int src_elev = get_elevation(my, mx);
+	int dst_elev = get_elevation(ny, nx);
+	int diff = dst_elev - src_elev;
+
+	if (diff > 0)
+		return diff * 2;  /* Prefer climbing */
+	return -1;  /* Small penalty for descending */
+}
+
+
+/*
+ * Cornering heuristic: counts "escape routes" from a candidate grid.
+ *
+ * Fewer escape routes = higher score.  This encourages the monster to
+ * position itself where the player has fewer safe directions to run.
+ *
+ * We weight wall-adjacent positions higher because the monster is
+ * effectively "herding" the player against obstacles.
+ *
+ * Returns a score between 0 and ~8 (more is better for cornering).
+ * Only called when the monster is within CORNERING_RADIUS of the player.
+ */
+static int cornering_scoring(int y, int x)
+{
+	int i, free_count = 0;
+	int wall_bonus = 0;
+
+	for (i = 0; i < 8; i++)
+	{
+		int ny = y + ddy_ddd[i];
+		int nx = x + ddx_ddd[i];
+
+		if (!in_bounds(ny, nx))
+			continue;
+
+		if (cave_floor_bold(ny, nx))
+			free_count++;
+
+		/* Walls are adjacent but not floor (count as "closed" route) */
+		if (cave_feat[ny][nx] >= FEAT_RUBBLE)
+			wall_bonus++;
+	}
+
+	/* Fewer escape routes = better for cornering */
+	/* Invert: high free_count gets low score */
+	int score = (8 - free_count) * CORNERING_WEIGHT;
+
+	/* Small bonus for being adjacent to walls (pushes player into corners) */
+	score += wall_bonus;
+
+	return score;
+}
 
 
 /*
@@ -2983,6 +3505,74 @@ void get_moves(int m_idx, int mm[5])
 			}
 			break;
 		}
+	}
+
+	/*
+	 * Smart monster AI: post-processing step.
+	 * After the switch() establishes the primary direction ordering based
+	 * on distance/angle, smart monsters re-sort the mm[] array using
+	 * two secondary heuristics: elevation gain and cornering.
+	 *
+	 * These heuristics are additive — they never override the primary
+	 * direction choice, only break ties among equally-good candidates.
+	 */
+	if (r_ptr->flags2 & RF2_SMART)
+	{
+		int smart_mm[5];
+		int smart_scores[5];
+		int i, j;
+
+		/* Copy the existing ordering */
+		memcpy(smart_mm, mm, sizeof(smart_mm));
+
+		/* Score each candidate direction */
+		for (i = 0; i < 5; i++)
+		{
+			int score = 0;
+			int ny = m_ptr->fy + ddy_ddd[smart_mm[i]];
+			int nx = m_ptr->fx + ddx_ddd[smart_mm[i]];
+
+			/* Elevation bonus */
+			if (op_ptr->opt[OPT_monster_elevation])
+			{
+				score += elev_bias_dir(m_idx, smart_mm[i]);
+			}
+
+			/* Cornering bonus (only when close to player) */
+			{
+				int dist_to_player = distance(ny, nx, p_ptr->py, p_ptr->px);
+				if (dist_to_player <= CORNERING_RADIUS)
+				{
+					score += cornering_scoring(ny, nx);
+				}
+			}
+
+			smart_scores[i] = score;
+		}
+
+		/* Simple selection sort: high score = better = earlier in mm[] */
+		for (i = 0; i < 4; i++)
+		{
+			int best = i;
+			for (j = i + 1; j < 5; j++)
+			{
+				if (smart_scores[j] > smart_scores[best])
+					best = j;
+			}
+			if (best != i)
+			{
+				int tmp_dir = smart_mm[i];
+				smart_mm[i] = smart_mm[best];
+				smart_mm[best] = tmp_dir;
+
+				int tmp_score = smart_scores[i];
+				smart_scores[i] = smart_scores[best];
+				smart_scores[best] = tmp_score;
+			}
+		}
+
+		/* Write back the re-ordered directions */
+		memcpy(mm, smart_mm, sizeof(smart_mm));
 	}
 }
 

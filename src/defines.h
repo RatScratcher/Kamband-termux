@@ -47,7 +47,9 @@
 
 #define KAM_VERSION_MAJOR 2
 #define KAM_VERSION_MINOR 1
-#define KAM_VERSION_PATCH 9
+#define KAM_VERSION_PATCH 10
+
+#define has_mutation(i) (p_ptr->mutations[(i)])
 
 /*
  * Sector Types
@@ -99,6 +101,19 @@
 #define ELEV_ASCEND_COST        2       /* Extra energy to go uphill */
 #define ELEV_DESCEND_COST       0       /* Free to go downhill (or 1 if cautious) */
 #define ELEV_FALL_DAMAGE_MULT   3       /* Damage multiplier for falling */
+
+/*
+ * Monster elevation-aware AI
+ * Smart monsters will prefer gaining elevation during movement.
+ */
+#define OPT_monster_elevation   48      /* Smart monsters prefer uphill movement */
+
+/*
+ * Monster cornering AI
+ * Smart monsters attempt to corner the player by cutting off escape routes.
+ */
+#define CORNERING_RADIUS        3       /* Max distance for cornering attempts */
+#define CORNERING_WEIGHT        5       /* Secondary preference weight for cornering */
 
 /*
  * This value is not currently used
@@ -3563,6 +3578,18 @@
      (cave_floor_bold(Y, X) && \
       cave_o_idx[Y][X] == NULL && \
       cave_m_idx[Y][X] == 0)
+
+
+/*
+ * Determine if a "legal" grid is "safe" for random placement
+ */
+#define cave_safe_bold(Y,X) \
+     (cave_naked_bold(Y,X) && \
+      cave_feat[Y][X] != FEAT_SHAL_LAVA && \
+      cave_feat[Y][X] != FEAT_DEEP_LAVA && \
+      cave_feat[Y][X] != FEAT_ACID && \
+      cave_feat[Y][X] != FEAT_FLOW_ACID && \
+      cave_feat[Y][X] != FEAT_FIRE)
 
 
 /*

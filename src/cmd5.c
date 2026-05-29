@@ -558,7 +558,7 @@ static const int destructive_attack_types[13] = {
 	GF_EARTHQUAKE
 };
 
-static const int attack_types[30] = {
+static const int attack_types[29] = {
 	GF_ARROW,
 	GF_MISSILE,
 	GF_MANA,
@@ -587,8 +587,7 @@ static const int attack_types[30] = {
 	GF_DISENCHANT,
 	GF_QUAKE,
 	GF_BRAIN_SMASH,
-	GF_MIND_BLAST,
-	GF_MAKE_PET_SCALING
+	GF_MIND_BLAST
 };
 
 
@@ -725,10 +724,19 @@ void remove_echo_pulse_spell(void)
  * as an argument.
  */
 
-void spell_generate_new(int plev)
+static int get_spell_strength(spell *s)
 {
-	spell *rspell;
+	proj_node *pnode = s->proj_list;
+	if (!pnode) return 0;
+	return pnode->dam_dice * pnode->dam_sides;
+}
+
+
+bool spell_generate_new(int plev)
+{
+	spell new_s;
 	proj_node *pnode;
+	int i;
 
 	int dice, sides, chance, mana, power;
 
@@ -736,9 +744,9 @@ void spell_generate_new(int plev)
 	bool simple_gen = TRUE;
 
 	if (spell_num == MAX_SPELLS)
-		return;
+		return (FALSE);
 
-	rspell = &spells[spell_num];
+	WIPE(&new_s, spell);
 
 	power = randnor(0, 10);
 
@@ -765,15 +773,15 @@ void spell_generate_new(int plev)
 	if (mana < 1)
 		mana = 1;
 
-	rspell->class = 0;
-	rspell->level = plev;
-	rspell->mana = mana;
-	rspell->untried = TRUE;
-	rspell->unknown = FALSE;
+	new_s.class = 0;
+	new_s.level = plev;
+	new_s.mana = mana;
+	new_s.untried = TRUE;
+	new_s.unknown = FALSE;
 
 	/* Fill in the projection info. */
 	MAKE(pnode, proj_node);
-	rspell->proj_list = pnode;
+	new_s.proj_list = pnode;
 
 	/* Spells are always maximally destructive. */
 	pnode->proj_flags = PROJECT_KILL | PROJECT_ITEM | PROJECT_GRID;
@@ -859,16 +867,7 @@ void spell_generate_new(int plev)
 	/* Pick a simple spell */
 	if (simple_gen)
 	{
-		pnode->attack_kind = attack_types[rand_int(30)];
-
-		if (pnode->attack_kind == GF_MAKE_PET_SCALING)
-		{
-			pnode->dam_dice = 1;
-			pnode->dam_sides = 3;
-			pnode->proj_flags |= PROJECT_STOP | PROJECT_KILL | PROJECT_ITEM | PROJECT_GRID;
-			pnode->safe = TRUE;
-			pnode->radius = 0;
-		}
+		pnode->attack_kind = attack_types[rand_int(29)];
 
 		/* Pick a destructive spell */
 	}
@@ -878,10 +877,54 @@ void spell_generate_new(int plev)
 	}
 
 	/* Give the spell a name. */
-	name_spell(rspell);
-	sprintf(rspell->desc, "Damage: %dd%d, Power: %d", dice, sides, power);
+	name_spell(&new_s);
+	sprintf(new_s.desc, "Damage: %dd%d, Power: %d", dice, sides, power);
 
+	/* Check for duplicates */
+	for (i = 0; i < spell_num; i++)
+	{
+		if (strcmp(spells[i].name, new_s.name) == 0)
+		{
+			/* Found duplicate. Compare strength. */
+			if (get_spell_strength(&new_s) > get_spell_strength(&spells[i]))
+			{
+				proj_node *old_p = spells[i].proj_list;
+
+				/* Upgrade! Free old proj_list. */
+				while (old_p)
+				{
+					proj_node *next_p = old_p->next;
+					KILL(old_p, proj_node);
+					old_p = next_p;
+				}
+
+				/* Copy new spell over. */
+				COPY(&spells[i], &new_s, spell);
+
+				if (character_generated)
+					mformat(MSG_BONUS, "Your power '%s' has been upgraded!", spells[i].name);
+			}
+			else
+			{
+				/* New is weaker or equal. Discard. */
+				proj_node *old_p = new_s.proj_list;
+				while (old_p)
+				{
+					proj_node *next_p = old_p->next;
+					KILL(old_p, proj_node);
+					old_p = next_p;
+				}
+			}
+
+			return (FALSE);
+		}
+	}
+
+	/* Not a duplicate. Add to list. */
+	COPY(&spells[spell_num], &new_s, spell);
 	spell_num++;
+
+	return (TRUE);
 }
 
 
@@ -1444,44 +1487,20 @@ finalize_spell:
 int generate_mutation(bool silent)
 {
 	int which_mut;
-	int which_var;
-	int which_flg;
 	int i = 0;
 	bool looper = TRUE;
 
 	while (looper)
 	{
 		which_mut = rand_int(MAX_MUTS);
+
 		if (which_mut >= MUT_MINUS_INT && which_mut <= MUT_MINUS_FIGHT) continue;
-		which_var = which_mut / 32;
-		which_flg = 1L << (which_mut % 32);
 
-		switch (which_var)
+		if (!p_ptr->mutations[which_mut])
 		{
-			case 0:
-				if (!(p_ptr->mutations1 & which_flg))
-				{
-					p_ptr->mutations1 |= which_flg;
-					looper = FALSE;
-				}
-				break;
-
-			case 1:
-				if (!(p_ptr->mutations2 & which_flg))
-				{
-					p_ptr->mutations2 |= which_flg;
-					looper = FALSE;
-				}
-				break;
-
-			case 2:
-				if (!(p_ptr->mutations3 & which_flg))
-				{
-					p_ptr->mutations3 |= which_flg;
-					if (which_mut == MUT_ECHO_PULSE) add_echo_pulse_spell();
-					looper = FALSE;
-				}
-				break;
+			p_ptr->mutations[which_mut] = TRUE;
+			if (which_mut == MUT_ECHO_PULSE) add_echo_pulse_spell();
+			looper = FALSE;
 		}
 
 		if (i > 25)
@@ -1502,7 +1521,7 @@ int generate_mutation(bool silent)
 
 	if (!silent)
 	{
-		mprint(MSG_WARNING, mutation_names[which_mut][1]);
+		mprint(MSG_WARNING, mutation_info[which_mut].gain_msg);
 		msg_print(NULL);
 	}
 
@@ -1516,47 +1535,31 @@ int generate_mutation(bool silent)
 void remove_mutation(void)
 {
 	int which_mut = 0;
-	int which_var;
-	int which_flg;
 	int i = 0;
 	bool looper = TRUE;
+	bool any_mutation = FALSE;
 
-	if (p_ptr->mutations1 == 0 && p_ptr->mutations2 == 0 &&
-		p_ptr->mutations3 == 0)
-		return;
+	for (i = 0; i < MAX_MUTS; i++)
+	{
+		if (p_ptr->mutations[i])
+		{
+			any_mutation = TRUE;
+			break;
+		}
+	}
 
+	if (!any_mutation) return;
+
+	i = 0;
 	while (looper)
 	{
 		which_mut = rand_int(MAX_MUTS);
-		which_var = which_mut / 32;
-		which_flg = 1L << (which_mut % 32);
 
-		switch (which_var)
+		if (p_ptr->mutations[which_mut])
 		{
-			case 0:
-				if (p_ptr->mutations1 & which_flg)
-				{
-					p_ptr->mutations1 &= ~(which_flg);
-					looper = FALSE;
-				}
-				break;
-
-			case 1:
-				if (p_ptr->mutations2 & which_flg)
-				{
-					p_ptr->mutations2 &= ~(which_flg);
-					looper = FALSE;
-				}
-				break;
-
-			case 2:
-				if (p_ptr->mutations3 & which_flg)
-				{
-					p_ptr->mutations3 &= ~(which_flg);
-					if (which_mut == MUT_ECHO_PULSE) remove_echo_pulse_spell();
-					looper = FALSE;
-				}
-				break;
+			p_ptr->mutations[which_mut] = FALSE;
+			if (which_mut == MUT_ECHO_PULSE) remove_echo_pulse_spell();
+			looper = FALSE;
 		}
 
 		if (i > 25)
@@ -1572,7 +1575,7 @@ void remove_mutation(void)
 	p_ptr->redraw |= (PR_STATE | PR_MAP);
 	handle_stuff();
 
-	mprint(MSG_WARNING, mutation_names[which_mut][2]);
+	mprint(MSG_WARNING, mutation_info[which_mut].loss_msg);
 	msg_print(NULL);
 }
 
@@ -1642,26 +1645,5 @@ void remove_powers(byte class)
  */
 void update_dynamic_spell_costs(void)
 {
-	int i;
-
-	for (i = 0; i < spell_num; i++)
-	{
-		proj_node *pnode = spells[i].proj_list;
-
-		while (pnode)
-		{
-			if (pnode->attack_kind == GF_MAKE_PET_SCALING)
-			{
-				int mana = p_ptr->depth;
-
-				if (mana < 1) mana = 1;
-				if (mana > 255) mana = 255;
-
-				spells[i].mana = (byte)mana;
-				break;
-			}
-
-			pnode = pnode->next;
-		}
-	}
+	/* No dynamic spells currently available for players */
 }

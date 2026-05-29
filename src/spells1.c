@@ -625,108 +625,78 @@ void teleport_player_level(void)
 
 
 /*
- * Return a color to use for the bolt/ball spells
+ * Table-driven spell color lookup.
+ * Maps each GF_* type to a static color index; entries 43+ call rand_range().
+ * NOTE: entries >= GF_MIND_BLAST MUST preserve order for RNG stability.
  */
+#define X(g,v) { g, v }
+static const struct { int type; byte col; } spell_color_table[] = {
+	X(GF_ACID,          TERM_SLATE),
+	X(GF_WATER,         TERM_SLATE),
+	X(GF_ELEC,          TERM_BLUE),
+	X(GF_FIRE,          TERM_RED),
+	X(GF_POIS,          TERM_GREEN),
+	X(GF_HOLY_ORB,      TERM_L_DARK),
+	X(GF_MANA,          TERM_L_DARK),
+	X(GF_NETHER,        TERM_L_GREEN),
+	X(GF_IDENT,         TERM_L_GREEN),
+	X(GF_HEAVY_IDENT,   TERM_L_GREEN),
+	X(GF_SUPER_IDENT,   TERM_L_GREEN),
+	X(GF_NEXUS,         TERM_L_RED),
+	X(GF_CONFUSION,     TERM_L_UMBER),
+	X(GF_SOUND,         TERM_YELLOW),
+	X(GF_NOTHING,       TERM_YELLOW),
+	X(GF_SHARD,         TERM_UMBER),
+	X(GF_FORCE,         TERM_UMBER),
+	X(GF_INERTIA,       TERM_L_WHITE),
+	X(GF_GRAVITY,       TERM_L_WHITE),
+	X(GF_TIME,          TERM_L_BLUE),
+	X(GF_ENCHANT_TO_HIT, TERM_L_BLUE),
+	X(GF_ENCHANT_TO_DAM, TERM_L_BLUE),
+	X(GF_ENCHANT_AC,    TERM_L_BLUE),
+	X(GF_BRAND_AMMO,    TERM_L_BLUE),
+	X(GF_BRAND_WEAPON,  TERM_L_BLUE),
+	X(GF_RECHARGE,      TERM_L_BLUE),
+	X(GF_BLESS,         TERM_L_BLUE),
+	X(GF_DARK_WEAK,     TERM_L_DARK),
+	X(GF_DARK,          TERM_L_DARK),
+	X(GF_GENOCIDE,      TERM_L_DARK),
+	X(GF_MASS_GENOCIDE, TERM_L_DARK),
+	X(GF_PLASMA,        TERM_RED),
+	X(GF_METEOR,        TERM_RED),
+	X(GF_ICE,           TERM_WHITE),
+	X(GF_COLD,          TERM_WHITE),
+	X(GF_ARROW,         TERM_WHITE),
+	X(GF_EARTHQUAKE,    TERM_ORANGE),
+	X(GF_WORD_OF_DESTRUCTION, TERM_ORANGE),
+	X(GF_LITE_WEAK,     TERM_ORANGE),
+	X(GF_LITE,          TERM_ORANGE),
+	X(GF_CHAOS_DESTRUCTION, TERM_VIOLET),
+	X(GF_MISSILE,       TERM_VIOLET),
+	X(GF_CHAOS,         TERM_VIOLET),
+	X(GF_DISENCHANT,    TERM_VIOLET),
+	/* entries 43+ = rand_range(TERM_DARK, TERM_L_UMBER) */
+	X(GF_MIND_BLAST,    0),
+	X(GF_BRAIN_SMASH,   0),
+	X(GF_QUAKE,         0),
+	X(GF_ALTER,         0),
+	X(GF_RANDOM,        0),
+};
+#undef X
+#define SPELL_COLOR_COUNT (sizeof(spell_color_table)/sizeof(spell_color_table[0]))
+
 static byte spell_color(int type)
 {
-	/* Analyze */
-	switch (type)
+	int i;
+	for (i = 0; i < (int)SPELL_COLOR_COUNT; i++)
 	{
-		case GF_ACID:
-		case GF_WATER:
-			return (TERM_SLATE);
-			return (TERM_SLATE);
-
-		case GF_ELEC:
-			return (TERM_BLUE);
-
-		case GF_FIRE:
-			return (TERM_RED);
-
-		case GF_POIS:
-			return (TERM_GREEN);
-
-		case GF_HOLY_ORB:
-		case GF_MANA:
-			return (TERM_L_DARK);
-			return (TERM_L_DARK);
-
-		case GF_NETHER:
-		case GF_IDENT:
-		case GF_HEAVY_IDENT:
-		case GF_SUPER_IDENT:
-			return (TERM_L_GREEN);
-
-		case GF_NEXUS:
-			return (TERM_L_RED);
-
-		case GF_CONFUSION:
-			return (TERM_L_UMBER);
-
-		case GF_SOUND:
-	        case GF_NOTHING:
-			return (TERM_YELLOW);
-
-		case GF_SHARD:
-		case GF_FORCE:
-			return (TERM_UMBER);
-			return (TERM_UMBER);
-
-		case GF_INERTIA:
-		case GF_GRAVITY:
-			return (TERM_L_WHITE);
-			return (TERM_L_WHITE);
-
-		case GF_TIME:
-		case GF_ENCHANT_TO_HIT:
-		case GF_ENCHANT_TO_DAM:
-		case GF_ENCHANT_AC:
-		case GF_BRAND_AMMO:
-		case GF_BRAND_WEAPON:
-		case GF_RECHARGE:
-		case GF_BLESS:
-			return (TERM_L_BLUE);
-
-		case GF_DARK_WEAK:
-		case GF_DARK:
-		case GF_GENOCIDE:
-		case GF_MASS_GENOCIDE:
-			return (TERM_L_DARK);
-			return (TERM_L_DARK);
-
-		case GF_PLASMA:
-		case GF_METEOR:
-			return (TERM_RED);
-			return (TERM_RED);
-
-		case GF_ICE:
-		case GF_COLD:
-		case GF_ARROW:
-			return (TERM_WHITE);
-			return (TERM_WHITE);
-			return (TERM_WHITE);
-
-		case GF_EARTHQUAKE:
-		case GF_WORD_OF_DESTRUCTION:
-		case GF_LITE_WEAK:
-		case GF_LITE:
-			return TERM_ORANGE;
-
-		case GF_CHAOS_DESTRUCTION:
-		case GF_MISSILE:
-		case GF_CHAOS:
-		case GF_DISENCHANT:
-			return TERM_VIOLET;
-
-		case GF_MIND_BLAST:
-		case GF_BRAIN_SMASH:
-		case GF_QUAKE:
-		case GF_ALTER:
-		case GF_RANDOM:
-			return rand_range(TERM_DARK, TERM_L_UMBER);
+		if (spell_color_table[i].type == type)
+		{
+			if (spell_color_table[i].col == 0)
+				return rand_range(TERM_DARK, TERM_L_UMBER);
+			return spell_color_table[i].col;
+		}
 	}
-
-	/* Standard "color" */
 	return (TERM_WHITE);
 }
 
@@ -2142,42 +2112,137 @@ static void project_water_clear(int y, int x) {
     project_water_clear(y-1, x+1);
 }
 
+/*
+ * Helper: ignite oil or melt ice at (y,x) by project heat.
+ * Sets cave_info|CAVE_TEMP, burns oil, melts ice to water.
+ */
+static void project_f_ignite(int y, int x)
+{
+	byte *feat = &cave_feat[y][x];
+
+	if (*feat == FEAT_ICE)
+	{
+		cave_set_feat(y, x, FEAT_SHAL_WATER);
+		return;
+	}
+	if (*feat == FEAT_OIL)
+	{
+		cave_set_feat(y, x, FEAT_OIL_BURNING);
+		cave[y][x].fuel = 10 + rand_int(11);
+		cave_info[y][x] |= CAVE_TEMP;
+	}
+}
+
+/*
+ * Helper: detect a feature, mark and light it.
+ * Returns TRUE if something was detected (obvious).
+ */
+static bool project_f_detect_mark(int y, int x, int feat_type)
+{
+	switch (feat_type)
+	{
+		case FEAT_INVIS:
+		case FEAT_SECRET:
+			return FALSE; /* handled by caller */
+		case FEAT_LESS:
+		case FEAT_MORE:
+		case FEAT_SHAFT:
+		case FEAT_MAGMA_K:
+		case FEAT_QUARTZ_K:
+		case FEAT_HIDDEN_FLOOR:
+			break; /* fall through to mark path */
+		default:
+			/* Detectable range: traps or doors */
+			if ((feat_type >= FEAT_TRAP_HEAD && feat_type <= FEAT_TRAP_TAIL) ||
+				(feat_type >= FEAT_DOOR_HEAD && feat_type <= FEAT_DOOR_TAIL) ||
+				feat_type == FEAT_OPEN || feat_type == FEAT_BROKEN)
+			{
+				break;
+			}
+			return FALSE; /* not detectable */
+	}
+
+	cave_info[y][x] |= CAVE_MARK;
+	lite_spot(y, x);
+	return TRUE;
+}
+
+/*
+ * Helper: random terrain destruction (Word of Destruction, Quake).
+ */
+static void project_f_destroy_terrain(int y, int x, byte target_feat)
+{
+	int t;
+
+	cave_info[y][x] &= ~(CAVE_ROOM | CAVE_ICKY | CAVE_MARK | CAVE_GLOW);
+
+	if (!cave_valid_bold(y, x) || cave_m_idx[y][x] != 0)
+		return;
+
+	t = rand_int(200);
+
+	if (t < 20)
+		cave_set_feat(y, x, FEAT_WALL_EXTRA);
+	else if (t < 70)
+		cave_set_feat(y, x, FEAT_QUARTZ);
+	else if (t < 100)
+		cave_set_feat(y, x, FEAT_MAGMA);
+	else
+		cave_set_feat(y, x, target_feat);
+}
+
+/*
+ * Helper: lite the grid (GF_LITE_WEAK / GF_LITE / GF_RING_OF_POWER).
+ */
+static void project_f_lite(int y, int x)
+{
+	cave_info[y][x] |= CAVE_GLOW;
+	note_spot(y, x);
+	lite_spot(y, x);
+	if (cave_m_idx[y][x] > 0)
+		update_mon(cave_m_idx[y][x], FALSE);
+}
+
+/*
+ * Helper: dark the grid (GF_DARK_WEAK / GF_DARK).
+ */
+static void project_f_dark(int y, int x)
+{
+	cave_info[y][x] &= ~(CAVE_GLOW);
+	if (cave_feat[y][x] <= FEAT_INVIS)
+	{
+		cave_info[y][x] &= ~(CAVE_MARK);
+		note_spot(y, x);
+	}
+	lite_spot(y, x);
+	if (cave_m_idx[y][x] > 0)
+		update_mon(cave_m_idx[y][x], FALSE);
+}
+
 static bool project_f(int who, int r, int y, int x, int dam, int typ)
 {
 	bool obvious = FALSE;
-
+	byte *feat = &cave_feat[y][x];
 
 	/* Reduce damage by distance */
 	dam = (dam + r) / (r + 1);
-
 
 	/* Analyze the type */
 	switch (typ)
 	{
 		case GF_PSIONIC_SPARK:
 		{
-			if ((cave_feat[y][x] == FEAT_ICE || cave_feat[y][x] == FEAT_WALL_ICE) && !(cave_info[y][x] & CAVE_TEMP)) {
-				/* Start propagation */
+			if ((*feat == FEAT_ICE || *feat == FEAT_WALL_ICE) && !(cave_info[y][x] & CAVE_TEMP)) {
 				project_ice_spread(y, x, dam, typ);
 				project_ice_clear(y, x);
 			}
-			if ((cave_feat[y][x] == FEAT_SHAL_WATER || cave_feat[y][x] == FEAT_DEEP_WATER) && !(cave_info[y][x] & CAVE_TEMP)) {
-				/* Start propagation */
+			if ((*feat == FEAT_SHAL_WATER || *feat == FEAT_DEEP_WATER) && !(cave_info[y][x] & CAVE_TEMP)) {
 				project_water_spread(y, x, dam, typ);
 				project_water_clear(y, x);
 			}
-
-			/* Melt ice, burn oil */
-			if (cave_feat[y][x] == FEAT_ICE)
+			project_f_ignite(y, x);
+			if (*feat == FEAT_OIL)
 			{
-				cave_set_feat(y, x, FEAT_SHAL_WATER);
-				obvious = TRUE;
-			}
-			else if (cave_feat[y][x] == FEAT_OIL)
-			{
-				cave_set_feat(y, x, FEAT_OIL_BURNING);
-				cave[y][x].fuel = 10 + rand_int(11);
-				cave_info[y][x] |= CAVE_TEMP;
 				msg_print("The oil erupts into flames!");
 				lite_spot(y, x);
 				obvious = TRUE;
@@ -2187,26 +2252,14 @@ static bool project_f(int who, int r, int y, int x, int dam, int typ)
 
 		case GF_FIRE:
 		{
-			/* Melt ice, burn oil */
-			if (cave_feat[y][x] == FEAT_ICE)
-			{
-				cave_set_feat(y, x, FEAT_SHAL_WATER);
-				obvious = TRUE;
-			}
-			else if (cave_feat[y][x] == FEAT_OIL)
-			{
-				cave_set_feat(y, x, FEAT_OIL_BURNING);
-				cave[y][x].fuel = 10 + rand_int(11);
-				cave_info[y][x] |= CAVE_TEMP;
-				obvious = TRUE;
-			}
+			project_f_ignite(y, x);
 			break;
 		}
 
 		case GF_ECHO_PULSE:
 		{
-			if (cave_feat[y][x] == FEAT_RUIN_DOOR ||
-			    (cave_feat[y][x] >= FEAT_DOOR_HEAD && cave_feat[y][x] <= FEAT_PERM_SOLID))
+			if (*feat == FEAT_RUIN_DOOR ||
+			    (*feat >= FEAT_DOOR_HEAD && *feat <= FEAT_PERM_SOLID))
 			{
 				cave_info[y][x] |= CAVE_MARK;
 				lite_spot(y, x);
@@ -2219,11 +2272,10 @@ static bool project_f(int who, int r, int y, int x, int dam, int typ)
 		{
 			int i;
 			int m_idx = 0;
-
-			/* Scan for merchant */
+			monster_type *m_ptr;
 			for (i = 1; i < m_max; i++)
 			{
-				monster_type *m_ptr = &m_list[i];
+				m_ptr = &m_list[i];
 				if (!m_ptr->r_idx) continue;
 				if (m_ptr->r_idx == R_IDX_MERCHANT)
 				{
@@ -2231,10 +2283,9 @@ static bool project_f(int who, int r, int y, int x, int dam, int typ)
 					break;
 				}
 			}
-
 			if (m_idx)
 			{
-				monster_type *m_ptr = &m_list[m_idx];
+				m_ptr = &m_list[m_idx];
 				msg_print("You are yanked towards the merchant!");
 				teleport_player_to(m_ptr->fy, m_ptr->fx);
 			}
@@ -2247,117 +2298,60 @@ static bool project_f(int who, int r, int y, int x, int dam, int typ)
 
 		case GF_ELEC:
 		{
-			if (cave_feat[y][x] == FEAT_OIL)
+			if (*feat == FEAT_OIL)
 			{
 				cave_set_feat(y, x, FEAT_OIL_BURNING);
 				cave[y][x].fuel = 10 + rand_int(11);
 				cave_info[y][x] |= CAVE_TEMP;
 				obvious = TRUE;
 			}
-			if ((cave_feat[y][x] == FEAT_ICE || cave_feat[y][x] == FEAT_WALL_ICE) && !(cave_info[y][x] & CAVE_TEMP)) {
-				/* Start propagation */
+			if ((*feat == FEAT_ICE || *feat == FEAT_WALL_ICE) && !(cave_info[y][x] & CAVE_TEMP)) {
 				project_ice_spread(y, x, dam, typ);
 				project_ice_clear(y, x);
 			}
-			if ((cave_feat[y][x] == FEAT_SHAL_WATER || cave_feat[y][x] == FEAT_DEEP_WATER) && !(cave_info[y][x] & CAVE_TEMP)) {
-				/* Start propagation */
+			if ((*feat == FEAT_SHAL_WATER || *feat == FEAT_DEEP_WATER) && !(cave_info[y][x] & CAVE_TEMP)) {
 				project_water_spread(y, x, dam, typ);
 				project_water_clear(y, x);
 			}
 			break;
 		}
 
-			/* Warp space-time :) */
 		case GF_QUAKE:
 		{
-			/* Lose room and vault */
-			cave_info[y][x] &= ~(CAVE_ROOM | CAVE_ICKY);
-
-			/* Lose light and knowledge */
-			cave_info[y][x] &= ~(CAVE_MARK | CAVE_GLOW);
-
-			/* Don't entomb the player. */
+			cave_info[y][x] &= ~(CAVE_ROOM | CAVE_ICKY | CAVE_MARK | CAVE_GLOW);
 			if (p_ptr->py == y && p_ptr->px == x)
 				break;
-
 			if (cave_valid_bold(y, x) && cave_naked_bold(y, x))
 			{
 				int t = randint(200);
-
-				/* Granite */
-				if (t < 20)
-				{
-					/* Create granite wall */
-					cave_set_feat(y, x, FEAT_WALL_EXTRA);
-				}
-				/* Quartz */
-				else if (t < 70)
-				{
-					/* Create quartz vein */
-					cave_set_feat(y, x, FEAT_QUARTZ);
-				}
-				/* Magma */
-				else if (t < 100)
-				{
-					/* Create magma vein */
-					cave_set_feat(y, x, FEAT_MAGMA);
-				}
-				/* Water */
-				else if (t < 125)
-				{
-					cave_set_feat(y, x, FEAT_SHAL_WATER);
-				}
-				/* Lava */
-				else if (t < 150)
-				{
-					cave_set_feat(y, x, FEAT_SHAL_LAVA);
-				}
-				/* Floor */
-				else
-				{
-					/* Create floor */
-					cave_set_feat(y, x, FEAT_FLOOR);
-				}
-
-				/* Update some stuff */
-				p_ptr->update |=
-					(PU_VIEW | PU_LITE | PU_MONSTERS | PU_FLOW);
+				if (t < 20) cave_set_feat(y, x, FEAT_WALL_EXTRA);
+				else if (t < 70) cave_set_feat(y, x, FEAT_QUARTZ);
+				else if (t < 100) cave_set_feat(y, x, FEAT_MAGMA);
+				else if (t < 125) cave_set_feat(y, x, FEAT_SHAL_WATER);
+				else if (t < 150) cave_set_feat(y, x, FEAT_SHAL_LAVA);
+				else cave_set_feat(y, x, FEAT_FLOOR);
+				p_ptr->update |= (PU_VIEW | PU_LITE | PU_MONSTERS | PU_FLOW);
 			}
-
-			if (player_can_see_bold(y, x))
-				obvious = TRUE;
+			if (player_can_see_bold(y, x)) obvious = TRUE;
 			break;
 		}
 
-			/* Destroy Traps (and Locks) */
 		case GF_KILL_TRAP:
 		{
-			/* Destroy traps */
-			if ((cave_feat[y][x] == FEAT_INVIS) ||
-				((cave_feat[y][x] >= FEAT_TRAP_HEAD) &&
-					(cave_feat[y][x] <= FEAT_TRAP_TAIL)))
+			if (*feat == FEAT_INVIS || (*feat >= FEAT_TRAP_HEAD && *feat <= FEAT_TRAP_TAIL))
 			{
-				/* Check line of sight */
 				if (player_has_los_bold(y, x))
 				{
 					msg_print("There is a bright flash of light!");
 					obvious = TRUE;
 				}
-				/* Forget the trap */
-				cave_info[y][x] &= ~(CAVE_MARK);
-
-				/* Destroy the trap */
+				cave_info[y][x] &= ~CAVE_MARK;
 				cave_set_feat(y, x, FEAT_FLOOR);
 			}
-			/* Secret / Locked doors are found and unlocked */
-			else if ((cave_feat[y][x] == FEAT_SECRET) ||
-				((cave_feat[y][x] >= FEAT_DOOR_HEAD + 0x01) &&
-					(cave_feat[y][x] <= FEAT_DOOR_HEAD + 0x07)))
+			else if (*feat == FEAT_SECRET ||
+			         (*feat >= FEAT_DOOR_HEAD + 0x01 && *feat <= FEAT_DOOR_HEAD + 0x07))
 			{
-				/* Unlock the door */
 				cave_set_feat(y, x, FEAT_DOOR_HEAD + 0x00);
-
-				/* Check line of sound */
 				if (player_has_los_bold(y, x))
 				{
 					msg_print("Click!");
@@ -2367,310 +2361,159 @@ static bool project_f(int who, int r, int y, int x, int dam, int typ)
 			break;
 		}
 
-			/* Destroy Doors (and traps) */
 		case GF_KILL_DOOR:
 		{
-			/* Destroy all doors and traps */
-			if ((cave_feat[y][x] == FEAT_OPEN) ||
-				(cave_feat[y][x] == FEAT_BROKEN) ||
-				(cave_feat[y][x] == FEAT_INVIS) ||
-				((cave_feat[y][x] >= FEAT_TRAP_HEAD) &&
-					(cave_feat[y][x] <= FEAT_TRAP_TAIL)) ||
-				((cave_feat[y][x] >= FEAT_DOOR_HEAD) &&
-					(cave_feat[y][x] <= FEAT_DOOR_TAIL)))
+			if (*feat == FEAT_OPEN || *feat == FEAT_BROKEN || *feat == FEAT_INVIS ||
+			    (*feat >= FEAT_TRAP_HEAD && *feat <= FEAT_TRAP_TAIL) ||
+			    (*feat >= FEAT_DOOR_HEAD && *feat <= FEAT_DOOR_TAIL))
 			{
-				/* Check line of sight */
 				if (player_has_los_bold(y, x))
 				{
-					/* Message */
 					msg_print("There is a bright flash of light!");
 					obvious = TRUE;
-
-					/* Visibility change */
-					if ((cave_feat[y][x] >= FEAT_DOOR_HEAD) &&
-						(cave_feat[y][x] <= FEAT_DOOR_TAIL))
-					{
-						/* Update some things */
+					if (*feat >= FEAT_DOOR_HEAD && *feat <= FEAT_DOOR_TAIL)
 						p_ptr->update |= (PU_VIEW | PU_LITE | PU_MONSTERS);
-					}
 				}
-				/* Forget the door */
-				cave_info[y][x] &= ~(CAVE_MARK);
-
-				/* Destroy the feature */
+				cave_info[y][x] &= ~CAVE_MARK;
 				cave_set_feat(y, x, FEAT_FLOOR);
 			}
 			break;
 		}
 
-			/* Turn walls into chaos fog. */
 		case GF_WALL_TO_CHAOS:
 		{
-			if (cave_floor_bold(y, x))
+			if (cave_floor_bold(y, x) || *feat >= FEAT_PERM_EXTRA)
 				break;
-
-			if (cave_feat[y][x] >= FEAT_PERM_EXTRA)
-				break;
-
-			if (cave_feat[y][x] >= FEAT_WALL_EXTRA ||
-				cave_feat[y][x] >= FEAT_MAGMA_H ||
-				cave_feat[y][x] >= FEAT_MAGMA ||
-				cave_feat[y][x] == FEAT_RUBBLE)
+			if (*feat >= FEAT_WALL_EXTRA || *feat >= FEAT_MAGMA_H ||
+			    *feat >= FEAT_MAGMA || *feat == FEAT_RUBBLE ||
+			    *feat >= FEAT_DOOR_HEAD)
 			{
-
-				if (cave_info[y][x] & (CAVE_MARK))
-				{
-					obvious = TRUE;
-				}
-
-				cave_info[y][x] &= ~(CAVE_MARK);
-				cave_set_feat(y, x, FEAT_CHAOS_FOG);
-
-			}
-			else if (cave_feat[y][x] >= FEAT_DOOR_HEAD)
-			{
-
-				if (cave_info[y][x] & (CAVE_MARK))
-				{
-					obvious = TRUE;
-				}
-
-				cave_info[y][x] &= ~(CAVE_MARK);
+				if (cave_info[y][x] & CAVE_MARK) obvious = TRUE;
+				cave_info[y][x] &= ~CAVE_MARK;
 				cave_set_feat(y, x, FEAT_CHAOS_FOG);
 			}
 			p_ptr->update |= (PU_VIEW | PU_LITE | PU_FLOW | PU_MONSTERS);
 			break;
 		}
 
-			/* Destroy walls (and doors) */
 		case GF_KILL_WALL:
 		{
-			/* Non-walls (etc) */
-			if (cave_floor_bold(y, x))
+			byte *f = feat;
+			if (cave_floor_bold(y, x) || *f >= FEAT_PERM_EXTRA || is_sanctum_wall(y, x))
 				break;
-
-			/* Permanent walls */
-			if (cave_feat[y][x] >= FEAT_PERM_EXTRA)
-				break;
-
-            /* Sanctum walls are permanent */
-            if (is_sanctum_wall(y, x))
-                break;
 
 			/* Granite */
-			if (cave_feat[y][x] >= FEAT_WALL_EXTRA)
+			if (*f >= FEAT_WALL_EXTRA)
 			{
-				/* Message */
-				if (cave_info[y][x] & (CAVE_MARK))
-				{
-					obvious = TRUE;
-				}
-
-				/* Forget the wall */
-				cave_info[y][x] &= ~(CAVE_MARK);
-
-				/* Destroy the wall */
+				if (cave_info[y][x] & CAVE_MARK) obvious = TRUE;
+				cave_info[y][x] &= ~CAVE_MARK;
 				cave_set_feat(y, x, FEAT_FLOOR);
 			}
-
 			/* Quartz / Magma with treasure */
-			else if (cave_feat[y][x] >= FEAT_MAGMA_H)
+			else if (*f >= FEAT_MAGMA_H)
 			{
-				/* Message */
-				if (cave_info[y][x] & (CAVE_MARK))
+				if (cave_info[y][x] & CAVE_MARK)
 				{
 					mprint(MSG_BONUS, "You have found something!");
-
-					/* Place gold */
-					place_object(y, x, FALSE, FALSE);
-
 					obvious = TRUE;
 				}
-				/* Forget the wall */
-				cave_info[y][x] &= ~(CAVE_MARK);
-
-				/* Destroy the wall */
+				cave_info[y][x] &= ~CAVE_MARK;
 				cave_set_feat(y, x, FEAT_FLOOR);
-
-				/* Place some gold */
 				place_object(y, x, FALSE, FALSE);
 			}
-
 			/* Quartz / Magma */
-			else if (cave_feat[y][x] >= FEAT_MAGMA)
+			else if (*f >= FEAT_MAGMA)
 			{
-				/* Message */
-				if (cave_info[y][x] & (CAVE_MARK))
-				{
-					obvious = TRUE;
-				}
-
-				/* Forget the wall */
-				cave_info[y][x] &= ~(CAVE_MARK);
-
-				/* Destroy the wall */
+				if (cave_info[y][x] & CAVE_MARK) obvious = TRUE;
+				cave_info[y][x] &= ~CAVE_MARK;
 				cave_set_feat(y, x, FEAT_FLOOR);
 			}
 			/* Rubble */
-			else if (cave_feat[y][x] == FEAT_RUBBLE)
+			else if (*f == FEAT_RUBBLE)
 			{
-				/* Message */
-				if (cave_info[y][x] & (CAVE_MARK))
-				{
-					obvious = TRUE;
-				}
-
-				/* Forget the wall */
-				cave_info[y][x] &= ~(CAVE_MARK);
-
-				/* Destroy the rubble */
+				if (cave_info[y][x] & CAVE_MARK) obvious = TRUE;
+				cave_info[y][x] &= ~CAVE_MARK;
 				cave_set_feat(y, x, FEAT_FLOOR);
-
-				/* Hack -- place an object */
-				if (rand_int(100) < 10)
+				if (rand_int(100) < 10 && player_can_see_bold(y, x))
 				{
-					/* Found something */
-					if (player_can_see_bold(y, x))
-					{
-						mprint(MSG_BONUS,
-							"There was something buried in the rubble!");
-						obvious = TRUE;
-					}
-					/* Place gold */
+					mprint(MSG_BONUS, "There was something buried in the rubble!");
+					obvious = TRUE;
 					place_object(y, x, FALSE, FALSE);
 				}
 			}
-			/* Destroy doors (and secret doors) */
+			/* Doors */
 			else
-				/* if (cave_feat[y][x] >= FEAT_DOOR_HEAD) */
 			{
-				/* Hack -- special message */
-				if (cave_info[y][x] & (CAVE_MARK))
-				{
-					obvious = TRUE;
-				}
-
-				/* Forget the wall */
-				cave_info[y][x] &= ~(CAVE_MARK);
-
-				/* Destroy the feature */
+				if (cave_info[y][x] & CAVE_MARK) obvious = TRUE;
+				cave_info[y][x] &= ~CAVE_MARK;
 				cave_set_feat(y, x, FEAT_FLOOR);
 			}
-
-			/* Update some things */
 			p_ptr->update |= (PU_VIEW | PU_LITE | PU_FLOW | PU_MONSTERS);
-
 			break;
 		}
 
-			/* Make monster */
 		case GF_MAKE_MONSTER:
 		{
-			if (dam < SUMMON_ANT || 
-			    dam > SUMMON_UNDEAD_KOBOLD)
-				dam = 0;
-
-			if (summon_specific(y, x, p_ptr->depth, dam))
-				obvious = TRUE;
-
-			/* Update some things */
+			if (dam < SUMMON_ANT || dam > SUMMON_UNDEAD_KOBOLD) dam = 0;
+			if (summon_specific(y, x, p_ptr->depth, dam)) obvious = TRUE;
 			p_ptr->update |= (PU_VIEW | PU_LITE | PU_FLOW | PU_MONSTERS);
 			break;
 		}
 
-			/* Make pet */
 		case GF_MAKE_PET:
 		{
-			if (p_ptr->inside_special == SPECIAL_ARENA)
-				break;
-
-			if (p_ptr->number_pets >
-				adj_chr_pet_summon[p_ptr->stat_ind[A_CHR]])
-				break;
-
-			if (dam < SUMMON_ANT || dam > SUMMON_MOLD)
-				dam = 0;
-
+			if (p_ptr->inside_special == SPECIAL_ARENA) break;
+			if (p_ptr->number_pets > adj_chr_pet_summon[p_ptr->stat_ind[A_CHR]]) break;
+			if (dam < SUMMON_ANT || dam > SUMMON_MOLD) dam = 0;
 			if (summon_specific_friendly(y, x, p_ptr->depth, dam))
 			{
 				p_ptr->number_pets++;
 				obvious = TRUE;
 			}
-
-			/* Update some things */
 			p_ptr->update |= (PU_VIEW | PU_LITE | PU_FLOW | PU_MONSTERS);
 			break;
 		}
 
-		/* Make scaling pets */
 		case GF_MAKE_PET_SCALING:
 		{
 			int i;
-			bool summoned = FALSE;
-
-			if (p_ptr->inside_special == SPECIAL_ARENA)
-				break;
-
-			if (p_ptr->number_pets >=
-				adj_chr_pet_summon[p_ptr->stat_ind[A_CHR]])
+			if (p_ptr->inside_special == SPECIAL_ARENA) break;
+			if (p_ptr->number_pets >= adj_chr_pet_summon[p_ptr->stat_ind[A_CHR]])
 			{
 				if (who == -1) msg_print("You have too many pets!");
 				break;
 			}
-
 			if (dam > 10) dam = 10;
-
 			for (i = 0; i < dam; i++)
 			{
 				if (summon_specific_friendly(y, x, p_ptr->depth, 0))
 				{
 					p_ptr->number_pets++;
 					obvious = TRUE;
-					summoned = TRUE;
 				}
 			}
-
-			if (!summoned && who == -1)
-			{
-				msg_print("The summoning fails!");
-			}
-
-			/* Update some things */
+			if (!obvious && who == -1) msg_print("The summoning fails!");
 			p_ptr->update |= (PU_VIEW | PU_LITE | PU_FLOW | PU_MONSTERS);
 			break;
 		}
 
-			/* Make walls */
 		case GF_MAKE_WALL:
 		{
-			if (!cave_naked_bold(y, x))
-				break;
-
+			if (!cave_naked_bold(y, x)) break;
 			cave_set_feat(y, x, FEAT_WALL_EXTRA);
-
-			/* Observe */
-			if (cave_info[y][x] & (CAVE_MARK))
-				obvious = TRUE;
-
+			if (cave_info[y][x] & CAVE_MARK) obvious = TRUE;
 			p_ptr->update |= (PU_VIEW | PU_LITE | PU_FLOW | PU_MONSTERS);
 			break;
 		}
 
-			/* Make glyphs */
 		case GF_MAKE_GLYPH:
 		{
-			if (!cave_clean_bold(y, x))
-				break;
-
+			if (!cave_clean_bold(y, x)) break;
 			cave_set_feat(y, x, FEAT_GLYPH);
-
-			/* Observe */
-			if (cave_info[y][x] & (CAVE_MARK))
-				obvious = TRUE;
+			if (cave_info[y][x] & CAVE_MARK) obvious = TRUE;
 			break;
 		}
 
-			/* Make stairs */
 		case GF_MAKE_STAIR:
 		{
 			if (cave_valid_bold(y, x) && !p_ptr->inside_special)
@@ -2685,218 +2528,78 @@ static bool project_f(int who, int r, int y, int x, int dam, int typ)
 					cave_set_feat(y, x, FEAT_LESS);
 				break;
 			}
-
-			if (player_can_see_bold(y, x))
-				obvious = TRUE;
+			if (player_can_see_bold(y, x)) obvious = TRUE;
 			break;
 		}
 
-			/* Make doors */
 		case GF_MAKE_DOOR:
 		{
-			/* Require a "naked" floor grid */
-			if (!cave_naked_bold(y, x))
-				break;
-
-			/* Create closed door */
+			if (!cave_naked_bold(y, x)) break;
 			cave_set_feat(y, x, FEAT_DOOR_HEAD + 0x00);
-
-			/* Observe */
-			if (cave_info[y][x] & (CAVE_MARK))
-				obvious = TRUE;
-
-			/* Update some things */
+			if (cave_info[y][x] & CAVE_MARK) obvious = TRUE;
 			p_ptr->update |= (PU_VIEW | PU_LITE | PU_MONSTERS);
-
 			break;
 		}
 
-			/* Make traps */
 		case GF_MAKE_TRAP:
 		{
-			/* Require a "naked" floor grid */
-			if (!cave_naked_bold(y, x))
-				break;
-
-			/* Place a trap */
+			if (!cave_naked_bold(y, x)) break;
 			place_trap(y, x);
-
-			if (player_can_see_bold(y, x))
-				obvious = TRUE;
-
+			if (player_can_see_bold(y, x)) obvious = TRUE;
 			break;
 		}
 
-			/* Lite up the grid */
 		case GF_LITE_WEAK:
 		case GF_LITE:
 		case GF_RING_OF_POWER:
 		{
-			/* Turn on the light */
-			cave_info[y][x] |= (CAVE_GLOW);
-
-			/* Notice */
-			note_spot(y, x);
-
-			/* Redraw */
-			lite_spot(y, x);
-
-			/* Observe */
-			if (player_can_see_bold(y, x))
-				obvious = TRUE;
-
-			/* Mega-Hack -- Update the monster in the affected grid */
-			/* This allows "spear of light" (etc) to work "correctly" */
-			if (cave_m_idx[y][x] > 0)
-				update_mon(cave_m_idx[y][x], FALSE);
-
+			project_f_lite(y, x);
+			if (player_can_see_bold(y, x)) obvious = TRUE;
 			p_ptr->update |= (PU_VIEW | PU_LITE | PU_MONSTERS);
 			break;
 		}
 
-			/* Darken the grid */
 		case GF_DARK_WEAK:
 		case GF_DARK:
 		{
-			/* Notice */
-			if (player_can_see_bold(y, x))
-				obvious = TRUE;
-
-			/* Turn off the light. */
-			cave_info[y][x] &= ~(CAVE_GLOW);
-
-			/* Hack -- Forget "boring" grids */
-			if (cave_feat[y][x] <= FEAT_INVIS)
-			{
-				/* Forget */
-				cave_info[y][x] &= ~(CAVE_MARK);
-
-				/* Notice */
-				note_spot(y, x);
-			}
-			/* Redraw */
-			lite_spot(y, x);
-
-			/* Mega-Hack -- Update the monster in the affected grid */
-			/* This allows "spear of light" (etc) to work "correctly" */
-			if (cave_m_idx[y][x] > 0)
-				update_mon(cave_m_idx[y][x], FALSE);
-
-			/* All done */
-			p_ptr->update |= (PU_VIEW | PU_LITE | PU_MONSTERS);
+			project_f_dark(y, x);
 			break;
 		}
 
-
-
-			/* Word of Destruction */
 		case GF_WORD_OF_DESTRUCTION:
 		{
-			int t;
-
-			/* Lose room and vault */
-			cave_info[y][x] &= ~(CAVE_ROOM | CAVE_ICKY);
-
-			/* Lose light and knowledge */
-			cave_info[y][x] &= ~(CAVE_MARK | CAVE_GLOW);
-
-			/* Destroy "valid" grids */
-			if (cave_valid_bold(y, x) && cave_m_idx[y][x] == 0)
-			{
-				/* Wall (or floor) type */
-				t = rand_int(200);
-
-				/* Granite */
-				if (t < 20)
-				{
-					/* Create granite wall */
-					cave_set_feat(y, x, FEAT_WALL_EXTRA);
-				}
-
-				/* Quartz */
-				else if (t < 70)
-				{
-					/* Create quartz vein */
-					cave_set_feat(y, x, FEAT_QUARTZ);
-				}
-
-				/* Magma */
-				else if (t < 100)
-				{
-					/* Create magma vein */
-					cave_set_feat(y, x, FEAT_MAGMA);
-				}
-
-				/* Floor */
-				else
-				{
-					/* Create floor */
-					cave_set_feat(y, x, FEAT_FLOOR);
-				}
-			}
-
-			if (player_can_see_bold(y, x))
-				obvious = TRUE;
-
-			/* Update some stuff */
+			project_f_destroy_terrain(y, x, FEAT_FLOOR);
+			if (player_can_see_bold(y, x)) obvious = TRUE;
 			p_ptr->update |= (PU_VIEW | PU_LITE | PU_MONSTERS | PU_FLOW);
 			break;
 		}
 
-
-			/* Place some chaos fog. */
 		case GF_CHAOS_DESTRUCTION:
 		{
-			/* Lose room and vault */
-			cave_info[y][x] &= ~(CAVE_ROOM | CAVE_ICKY);
-
-			/* Lose light and knowledge */
-			cave_info[y][x] &= ~(CAVE_MARK | CAVE_GLOW);
-
-			/* Destroy "valid" grids */
+			cave_info[y][x] &= ~(CAVE_ROOM | CAVE_ICKY | CAVE_MARK | CAVE_GLOW);
 			if (cave_valid_bold(y, x) && cave_m_idx[y][x] == 0)
 			{
 				cave_set_feat(y, x, FEAT_CHAOS_FOG);
-
-				if (player_can_see_bold(y, x))
-					obvious = TRUE;
+				if (player_can_see_bold(y, x)) obvious = TRUE;
 			}
 			break;
 		}
 
-			/* Twiddle the terrain ``height'' */
 		case GF_ALTER:
 		case GF_EARTHQUAKE:
 		{
 			twiddle_terrain(y, x);
-
-			if (player_can_see_bold(y, x))
-				obvious = TRUE;
+			if (player_can_see_bold(y, x)) obvious = TRUE;
 			break;
 		}
 
-
-
-			/* Detect traps */
 		case GF_DETECT_TRAP:
 		{
-			/* Detect invisible traps */
-			if (cave_feat[y][x] == FEAT_INVIS)
+			if (*feat == FEAT_INVIS) pick_trap(y, x);
+			if (*feat >= FEAT_TRAP_HEAD && *feat <= FEAT_TRAP_TAIL)
 			{
-				/* Pick a trap */
-				pick_trap(y, x);
-			}
-
-			/* Detect traps */
-			if ((cave_feat[y][x] >= FEAT_TRAP_HEAD) &&
-				(cave_feat[y][x] <= FEAT_TRAP_TAIL))
-			{
-				/* Hack -- Memorize */
-				cave_info[y][x] |= (CAVE_MARK);
-
-				/* Redraw */
+				cave_info[y][x] |= CAVE_MARK;
 				lite_spot(y, x);
-
 				obvious = TRUE;
 			}
 			break;
@@ -2904,90 +2607,44 @@ static bool project_f(int who, int r, int y, int x, int dam, int typ)
 
 		case GF_DETECT_DOOR:
 		{
-			/* Detect secret doors */
-			if (cave_feat[y][x] == FEAT_SECRET)
+			if (*feat == FEAT_SECRET)
 			{
-				/* Pick a door XXX XXX XXX */
 				cave_set_feat(y, x, FEAT_DOOR_HEAD + 0x00);
 			}
-
-			/* Detect doors */
-			if (((cave_feat[y][x] >= FEAT_DOOR_HEAD) &&
-					(cave_feat[y][x] <= FEAT_DOOR_TAIL)) ||
-				((cave_feat[y][x] == FEAT_OPEN) ||
-					(cave_feat[y][x] == FEAT_BROKEN)))
+			if ((*feat >= FEAT_DOOR_HEAD && *feat <= FEAT_DOOR_TAIL) ||
+			    *feat == FEAT_OPEN || *feat == FEAT_BROKEN)
 			{
-				/* Hack -- Memorize */
-				cave_info[y][x] |= (CAVE_MARK);
-
-				/* Redraw */
+				cave_info[y][x] |= CAVE_MARK;
 				lite_spot(y, x);
-
 				obvious = TRUE;
 			}
 			break;
 		}
-
-
 
 		case GF_DETECT_STAIR:
 		{
-			/* Detect stairs */
-			if ((cave_feat[y][x] == FEAT_LESS) ||
-			    (cave_feat[y][x] == FEAT_MORE) ||
-			    (cave_feat[y][x] == FEAT_SHAFT))
-			{
-				/* Hack -- Memorize */
-				cave_info[y][x] |= (CAVE_MARK);
-
-				/* Redraw */
-				lite_spot(y, x);
-
-				obvious = TRUE;
-			}
-
+			if (*feat == FEAT_LESS || *feat == FEAT_MORE || *feat == FEAT_SHAFT)
+				obvious = project_f_detect_mark(y, x, *feat);
 			break;
 		}
 
-
 		case GF_DETECT_TREASURE:
 		{
-			/* Notice embedded gold */
-			if ((cave_feat[y][x] == FEAT_MAGMA_H) ||
-				(cave_feat[y][x] == FEAT_QUARTZ_H))
-			{
-				/* Expose the gold */
-				cave_feat[y][x] += 0x02;
-			}
-
-			/* Magma/Quartz + Known Gold */
-			if ((cave_feat[y][x] == FEAT_MAGMA_K) ||
-				(cave_feat[y][x] == FEAT_QUARTZ_K))
-			{
-				/* Hack -- Memorize */
-				cave_info[y][x] |= (CAVE_MARK);
-
-				/* Redraw */
-				lite_spot(y, x);
-
-				obvious = TRUE;
-			}
-
+			if (*feat == FEAT_MAGMA_H || *feat == FEAT_QUARTZ_H)
+				*feat += 0x02;
+			if (*feat == FEAT_MAGMA_K || *feat == FEAT_QUARTZ_K)
+				obvious = project_f_detect_mark(y, x, *feat);
 			break;
 		}
 
 		case GF_DETECT_ANY:
 		{
-			/* Notice everything except floors and walls. */
-			if (cave_feat[y][x] != FEAT_FLOOR &&
-				(cave_feat[y][x] < FEAT_WALL_EXTRA ||
-					cave_feat[y][x] > FEAT_WALL_SOLID))
+			if (*feat == FEAT_HIDDEN_FLOOR) break;
+			if (*feat != FEAT_FLOOR &&
+			    (*feat < FEAT_WALL_EXTRA || *feat > FEAT_WALL_SOLID))
 			{
-				if (cave_feat[y][x] == FEAT_HIDDEN_FLOOR) break;
-
 				cave_info[y][x] |= CAVE_MARK;
 				lite_spot(y, x);
-
 				obvious = TRUE;
 			}
 			break;
@@ -2995,40 +2652,27 @@ static bool project_f(int who, int r, int y, int x, int dam, int typ)
 
 		case GF_DETECT_GRIDS:
 		{
-			/* Notice interesting grids -- interesting meaning that it has 
-			 * neighbors different from itself. */
-
 			int x1, y1;
-
-			if (cave_feat[y][x] == FEAT_HIDDEN_FLOOR) break;
-
+			if (*feat == FEAT_HIDDEN_FLOOR) break;
 			for (y1 = -1; y1 <= 1; y1++)
 			{
 				for (x1 = -1; x1 <= 1; x1++)
 				{
-
 					if (in_bounds(y + y1, x + x1) &&
-						cave_feat[y][x] != cave_feat[y + y1][x + x1])
+					    *feat != cave_feat[y + y1][x + x1])
 					{
-
 						cave_info[y][x] |= CAVE_MARK;
 						lite_spot(y, x);
-
 						obvious = TRUE;
 					}
 				}
 			}
-
 			break;
 		}
 
 		default:
-		{
 			break;
-		}
-
 	}
-
 
 	/* Return "Anything seen?" */
 	return (obvious);

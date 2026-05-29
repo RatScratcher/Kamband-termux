@@ -1737,9 +1737,13 @@ static bool place_monster_one(int y, int x, int r_idx, int flags)
 	if (!cave_empty_bold(y, x))
 		return (FALSE);
 
-	/* Hack -- no creation on glyph of warding or on lava */
-	if (cave_feat[y][x] == FEAT_GLYPH || cave_feat[y][x] == FEAT_SHAL_LAVA
-		|| cave_feat[y][x] == FEAT_DEEP_LAVA)
+	/* Hack -- no creation on glyph of warding or on lava/acid/fire */
+	if (cave_feat[y][x] == FEAT_GLYPH ||
+	    cave_feat[y][x] == FEAT_SHAL_LAVA ||
+	    cave_feat[y][x] == FEAT_DEEP_LAVA ||
+	    cave_feat[y][x] == FEAT_ACID ||
+	    cave_feat[y][x] == FEAT_FLOW_ACID ||
+	    cave_feat[y][x] == FEAT_FIRE)
 		return (FALSE);
 
 	/* Hack -- handle AQUATIC flag. */
@@ -2406,8 +2410,8 @@ bool alloc_monster(int dis, int flags)
 			&& cave_feat[y][x] != FEAT_DEEP_WATER)
 			continue;
 
-		/* Require "naked" floor grid */
-		if (!cave_naked_bold(y, x))
+		/* Require "safe", naked floor grid */
+		if (!cave_safe_bold(y, x))
 			continue;
 
 		/* Accept far away grids */

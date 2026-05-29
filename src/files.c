@@ -2039,6 +2039,8 @@ errr file_character(cptr name)
 
 	bool equip_p = FALSE;
 
+	bool any_mutation = FALSE;
+
 
 	/* Drop priv's */
 	safe_setuid_drop();
@@ -2253,25 +2255,26 @@ errr file_character(cptr name)
 
 	/* Dump the mutations */
 
-	if (p_ptr->mutations1 || p_ptr->mutations2 || p_ptr->mutations3)
+	any_mutation = FALSE;
+	for (i = 0; i < MAX_MUTS; i++)
+	{
+		if (p_ptr->mutations[i])
+		{
+			any_mutation = TRUE;
+			break;
+		}
+	}
+
+	if (any_mutation)
 	{
 		fprintf(fff, "  [Character Mutations]\n\n");
 
-		for (i = 0; i < 32; i++)
+		for (i = 0; i < MAX_MUTS; i++)
 		{
-			if (p_ptr->mutations1 & (1L << i))
+			if (p_ptr->mutations[i])
 			{
-				fprintf(fff, "%s\n", mutation_names[i][0]);
-			}
-
-			if (p_ptr->mutations2 & (1L << i))
-			{
-				fprintf(fff, "%s\n", mutation_names[i + 32][0]);
-			}
-
-			if (p_ptr->mutations3 & (1L << i))
-			{
-				fprintf(fff, "%s\n", mutation_names[i + 64][0]);
+				if (mutation_info[i].name && mutation_info[i].name[0])
+					fprintf(fff, "%s\n", mutation_info[i].name);
 			}
 		}
 

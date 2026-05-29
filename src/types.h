@@ -73,6 +73,7 @@ typedef struct player_race player_race;
 typedef struct player_class player_class;
 typedef struct player_other player_other;
 typedef struct player_type player_type;
+typedef struct mutation_type mutation_type;
 typedef struct cover_data cover_data;
 
 
@@ -670,6 +671,11 @@ struct monster_type
 
 #endif
 
+	u32b failed_f4;   /* Innate spells that had no effect */
+	u32b failed_f5;   /* Normal spells that had no effect */
+	u32b failed_f6;   /* Bizarre spells that had no effect */
+	bool tactical_retreat; /* True if out of viable spells and trying to lure */
+	s16b failed_target; /* Target index (0 for player, m_idx for NPC) to reset on target change */
 };
 
 
@@ -1075,6 +1081,15 @@ struct player_other
 };
 
 
+struct mutation_type
+{
+	int id;
+	cptr name;
+	cptr gain_msg;
+	cptr loss_msg;
+};
+
+
 /*
  * Most of the "player" information goes here.
  *
@@ -1194,9 +1209,7 @@ struct player_type
 	s16b immov_cntr; /* Timed -- Last ``immovable'' command. */
 	s16b time_on_land; /* Counter for Gills mutation on land. */
 
-	u32b mutations1; /* Mutation flags 1 */
-	u32b mutations2; /* Mutation flags 2 */
-	u32b mutations3; /* Mutation flags 3 */
+	bool mutations[MAX_MUTS]; /* Mutations */
 
 	s16b word_recall; /* Word of recall counter */
 	s16b scroll_delay; /* Unstable scroll delay */

@@ -1,0 +1,14 @@
+### FILE: src/monster1.c ###
+### END FILE ###
+
+### FILE: src/types.h ###
+### END FILE ###
+
+CONTEXT: Kamband (Angband variant, ~2000 C codebase), C99, Termux/GCC ARM64. Recent pattern: spells converted to table-driven dispatch.
+TASK: Convert monster flag evaluation logic to a table-driven pattern (e.g., static const monster_flag_info_t flag_table[]). Replace scattered bitmask checks like if (r_ptr->flags & RF_XXX) or has_flag() with indexed lookups or function-pointer dispatch. Reference lib/edit/m_info.txt structure for context if relevant.
+CONSTRAINTS: 
+- Preserve ALL function signatures, global visibility, RNG call order, and save/load struct layouts (p_ptr, cave, r_info, m_ptr).
+- C99 only. No C11/C23 features (_Generic, restrict, VLAs, etc.).
+- Prefer local pointers over repeated struct/array dereferences.
+- Do NOT modify lib/edit/m_info.txt or any save-format compatibility.
+OUTPUT: ONLY a minimal git-style diff + 3-line rationale. Never rewrite full files. Include 3 headless validation seeds for ./angband --headless --turns <N> -n (run from parent of src/).

@@ -829,23 +829,33 @@ static errr rd_extra(void)
 	rd_byte(&p_ptr->shape);
 	rd_s16b(&p_ptr->immov_cntr);
 
-	rd_u32b(&p_ptr->mutations1);
-	rd_u32b(&p_ptr->mutations2);
-	rd_u32b(&p_ptr->mutations3);
+	if (sf_major == 2 && sf_minor == 1 && sf_patch <= 9)
+	{
+		u32b m1, m2, m3;
+		rd_u32b(&m1);
+		rd_u32b(&m2);
+		rd_u32b(&m3);
+
+		for (i = 0; i < 32; i++) if (m1 & (1L << i)) p_ptr->mutations[i] = TRUE;
+		for (i = 0; i < 32; i++) if (m2 & (1L << i)) p_ptr->mutations[i + 32] = TRUE;
+		for (i = 0; i < 32; i++) if (m3 & (1L << i)) p_ptr->mutations[i + 64] = TRUE;
+	}
+	else
+	{
+		for (i = 0; i < MAX_MUTS; i++)
+		{
+			byte b;
+			rd_byte(&b);
+			p_ptr->mutations[i] = (b != 0) ? TRUE : FALSE;
+		}
+	}
 
 	/* Clear removed mutations */
 	for (i = 0; i < MAX_MUTS; i++)
 	{
-		if (i >= 96) break;
-
-		if (!mutation_names[i][0] || !mutation_names[i][0][0])
+		if (!mutation_info[i].name || !mutation_info[i].name[0])
 		{
-			if (i < 32)
-				p_ptr->mutations1 &= ~(1L << i);
-			else if (i < 64)
-				p_ptr->mutations2 &= ~(1L << (i - 32));
-			else
-				p_ptr->mutations3 &= ~(1L << (i - 64));
+			p_ptr->mutations[i] = FALSE;
 		}
 	}
 

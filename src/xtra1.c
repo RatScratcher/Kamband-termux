@@ -1355,7 +1355,11 @@ static void calc_spells(void)
 
 			for (j = 0; j < k; j++)
 			{
-				spell_generate_new(p_ptr->lev);
+				int attempts = 0;
+				while (!spell_generate_new(p_ptr->lev) && attempts < 100)
+				{
+					attempts++;
+				}
 			}
 
 			if (k == 1)
@@ -2425,7 +2429,7 @@ static void process_mutation(int mut)
 			break;
 
 		case MUT_CENTAUR_BODY:
-			p_ptr->pspeed += 10;
+			p_ptr->pspeed += 3;
 			break;
 
 		case MUT_PLUS_STEALTH:
@@ -2507,6 +2511,7 @@ static void process_mutation(int mut)
 
 		case MUT_HOLLOW_BONES:
 			p_ptr->ffall = TRUE;
+			p_ptr->pspeed += 4;
 			break;
 
 		case MUT_HOLD_LIFE:
@@ -3455,21 +3460,11 @@ static void calc_bonuses(void)
 
 	/* Analyze mutations */
 
-	for (i = 0; i < 32; i++)
+	for (i = 0; i < MAX_MUTS; i++)
 	{
-		if (p_ptr->mutations1 & (1L << i))
+		if (p_ptr->mutations[i])
 		{
 			process_mutation(i);
-		}
-
-		if (p_ptr->mutations2 & (1L << i))
-		{
-			process_mutation(i + 32);
-		}
-
-		if (p_ptr->mutations3 & (1L << i))
-		{
-			process_mutation(i + 64);
 		}
 	}
 

@@ -6671,7 +6671,18 @@ static void cave_gen(dun_data *dun_body)
 				}
 				else if (sect == SECTOR_CAVERN || sect == SECTOR_HILL || sect == SECTOR_PIT || sect == SECTOR_PLAZA)
 				{
-					build_sector_populated(y, x);
+						if (sect == SECTOR_CAVERN)
+						{
+							build_sector_cavern(y, x);
+						}
+						else if (sect == SECTOR_PLAZA)
+						{
+							build_sector_plaza(y, x);
+						}
+						else
+						{
+							build_sector_populated(y, x);
+						}
 
 					/* Do not mark blocks as used, allow rooms to be stamped over them */
 

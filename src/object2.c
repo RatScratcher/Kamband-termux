@@ -308,21 +308,37 @@ void wipe_o_list(void)
 		/* Object not currently in player's inventory. */
 		if (o_ptr->stack != STACK_INVEN)
 		{
-			/* Hack -- Preserve unknown artifacts. */
-			if ((p_ptr->preserve || !character_dungeon) &&
-				artifact_p(o_ptr) && !object_known_p(o_ptr))
+			bool is_equipped = FALSE;
+			int i;
+
+			/* Check if equipped */
+			for (i = 0; i < EQUIP_MAX; i++)
 			{
-				if (o_ptr->tval == TV_RANDART)
+				if (equipment[i] == o_ptr)
 				{
-					random_artifacts[o_ptr->sval].generated = FALSE;
-				}
-				else
-				{
-					a_info[o_ptr->name1].cur_num = 0;
+					is_equipped = TRUE;
+					break;
 				}
 			}
 
-			remove_object(o_ptr);
+			if (!is_equipped)
+			{
+				/* Hack -- Preserve unknown artifacts. */
+				if ((p_ptr->preserve || !character_dungeon) &&
+					artifact_p(o_ptr) && !object_known_p(o_ptr))
+				{
+					if (o_ptr->tval == TV_RANDART)
+					{
+						random_artifacts[o_ptr->sval].generated = FALSE;
+					}
+					else
+					{
+						a_info[o_ptr->name1].cur_num = 0;
+					}
+				}
+
+				remove_object(o_ptr);
+			}
 		}
 
 		o_ptr = o_nxt;

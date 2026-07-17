@@ -281,6 +281,7 @@ extern cave_type cave[DUNGEON_HGT][DUNGEON_WID];
 extern s16b cave_elev[DUNGEON_HGT][DUNGEON_WID];
 extern u16b cave_info[DUNGEON_HGT][DUNGEON_WID];
 extern byte cave_sector[DUNGEON_HGT][DUNGEON_WID];
+extern byte cave_biome[DUNGEON_HGT][DUNGEON_WID];
 extern byte cave_feat[DUNGEON_HGT][DUNGEON_WID];
 extern cover_data *cave_cover[DUNGEON_HGT][DUNGEON_WID];
 extern object_type *cave_o_idx[DUNGEON_HGT][DUNGEON_WID];

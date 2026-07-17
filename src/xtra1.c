@@ -419,8 +419,23 @@ static void prt_depth(void)
 		sprintf(depths, "Lev %d", p_ptr->depth);
 	}
 
+	if (p_ptr->depth > 0 && in_bounds(p_ptr->py, p_ptr->px)) {
+		byte b = cave_biome[p_ptr->py][p_ptr->px];
+		char prefix[8] = "";
+		if (b == BIOME_LAVA) strcpy(prefix, "Mag ");
+		else if (b == BIOME_ICE) strcpy(prefix, "Ice ");
+		else if (b == BIOME_SWAMP) strcpy(prefix, "Smp ");
+		else if (b == BIOME_FUNGAL) strcpy(prefix, "Fng ");
+
+		if (prefix[0]) {
+			char temp[32];
+			sprintf(temp, "%s%s", prefix, depths);
+			strcpy(depths, temp);
+		}
+	}
+
 	/* Right-Adjust the "depth", and clear old values */
-	prt(format("%7s", depths), ROW_DEPTH, COL_DEPTH);
+	prt(format("%9s", depths), ROW_DEPTH, COL_DEPTH);
 }
 
 
@@ -4351,11 +4366,42 @@ void notice_stuff(void)
 }
 
 
+static void print_biome_sector_message(byte biome, byte sector)
+{
+	char biome_msg[128] = "";
+	char sector_msg[64] = "area";
+
+	if (sector == SECTOR_CAVERN) strcpy(sector_msg, "cavern");
+	else if (sector == SECTOR_RUINS || sector == SECTOR_PLAZA) strcpy(sector_msg, "ruins");
+	else if (sector == SECTOR_SHIFTING) strcpy(sector_msg, "maze");
+
+	if (biome == BIOME_LAVA) sprintf(biome_msg, "The heat is oppressive. You enter a magma %s.", sector_msg);
+	else if (biome == BIOME_ICE) sprintf(biome_msg, "A freezing chill grips you. You enter a frozen %s.", sector_msg);
+	else if (biome == BIOME_SWAMP) sprintf(biome_msg, "The air is thick and damp. You enter a swampy %s.", sector_msg);
+	else if (biome == BIOME_FUNGAL) sprintf(biome_msg, "Spores dance in the air. You enter a fungal %s.", sector_msg);
+	else return;
+
+	msg_print(biome_msg);
+}
+
 /*
  * Handle "p_ptr->update"
  */
 void update_stuff(void)
 {
+	if (in_bounds(p_ptr->py, p_ptr->px)) {
+		byte current_biome = cave_biome[p_ptr->py][p_ptr->px];
+		byte current_sector = cave_sector[p_ptr->py][p_ptr->px];
+		if (p_ptr->old_biome != current_biome || p_ptr->old_sector != current_sector) {
+			if (p_ptr->depth > 0 && character_dungeon) {
+				print_biome_sector_message(current_biome, current_sector);
+				p_ptr->redraw |= (PR_DEPTH);
+			}
+			p_ptr->old_biome = current_biome;
+			p_ptr->old_sector = current_sector;
+		}
+	}
+
 	/* Update stuff */
 	if (!p_ptr->update)
 		return;

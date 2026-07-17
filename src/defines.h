@@ -47,7 +47,16 @@
 
 #define KAM_VERSION_MAJOR 2
 #define KAM_VERSION_MINOR 1
-#define KAM_VERSION_PATCH 10
+#define KAM_VERSION_PATCH 12
+
+/*
+ * Biome Types
+ */
+#define BIOME_STONE   0
+#define BIOME_LAVA    1
+#define BIOME_ICE     2
+#define BIOME_SWAMP   3
+#define BIOME_FUNGAL  4
 
 /*
  * Sector Types

@@ -373,6 +373,11 @@ u16b cave_info[DUNGEON_HGT][DUNGEON_WID];
 byte cave_sector[DUNGEON_HGT][DUNGEON_WID];
 
 /*
+ * The array of cave grid biome types
+ */
+byte cave_biome[DUNGEON_HGT][DUNGEON_WID];
+
+/*
  * The array of cave grid feature codes
  */
 byte cave_feat[DUNGEON_HGT][DUNGEON_WID];

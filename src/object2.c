@@ -1697,6 +1697,17 @@ bool object_similar(object_type * o_ptr, object_type * j_ptr)
 			break;
 		}
 
+		case TV_LITE:
+		{
+			/* Require identical pval (fuel) for lites */
+			if (o_ptr->pval != j_ptr->pval) return (0);
+			/* Require identical artifact/ego */
+			if (o_ptr->name1 != j_ptr->name1) return (0);
+			if (o_ptr->name2 != j_ptr->name2) return (0);
+			ret = TRUE;
+			break;
+		}
+
 			/* Missiles */
 		case TV_BOLT:
 		case TV_ARROW:

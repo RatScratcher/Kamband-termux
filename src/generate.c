@@ -4625,7 +4625,7 @@ static void terrain_gen(void) {
 
   /* Pick a base number of monsters */
   i = ((daytime ? MIN_M_ALLOC_WILD_DAY : MIN_M_ALLOC_WILD_NIGHT) +
-       randint(4)) * 2;
+       randint(4)) * 4;
 
   /* Put some monsters in the dungeon */
   /* But not in the town! */

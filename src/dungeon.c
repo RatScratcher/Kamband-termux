@@ -570,6 +570,9 @@ static void process_boulders(void)
 	int feat;
 	char m_name[80];
 
+	/* Skip the full-grid sweep if no boulders exist on this level */
+	if (!level_has_boulders) return;
+
 	/* Clear CAVE_TEMP on boulders */
 	for (y = 0; y < DUNGEON_HGT; y++) {
 		for (x = 0; x < DUNGEON_WID; x++) {
@@ -667,7 +670,7 @@ static void check_monster_environment(int m_idx, int y, int x)
 	int feat = cave_feat[y][x];
 	bool struggling = FALSE;
 	int damage = 0;
-	cptr desc = "environmental stress";
+	cptr desc = " is stressed by the environment.";
 
 	/* 1. Aquatic Check */
 	if (r_ptr->flags2 & RF2_AQUATIC)
@@ -679,7 +682,7 @@ static void check_monster_environment(int m_idx, int y, int x)
 			{
 				struggling = TRUE;
 				damage = m_ptr->maxhp * ENV_DAMAGE_PERCENT / 100;
-				desc = "suffocation";
+				desc = " suffocates.";
 			}
 		}
 	}
@@ -693,7 +696,7 @@ static void check_monster_environment(int m_idx, int y, int x)
 		{
 			struggling = TRUE;
 			damage = m_ptr->maxhp / 10; /* 10% Max HP */
-			desc = "being extinguished";
+			desc = " is extinguished.";
 		}
 	}
 
@@ -704,7 +707,7 @@ static void check_monster_environment(int m_idx, int y, int x)
 		{
 			struggling = TRUE;
 			damage = m_ptr->maxhp / 10; /* Melt damage */
-			desc = "melting";
+			desc = " melts.";
 		}
 	}
 
@@ -785,6 +788,9 @@ static void process_environment(void)
 	int ddy_burning[8] = {1, -1, 0, 0, 1, 1, -1, -1};
 	int ddx_burning[8] = {0, 0, 1, -1, 1, -1, 1, -1};
 
+	/* Skip the full-grid sweep if no burning oil exists on this level */
+	if (!level_has_oil) return;
+
 	/* Pass 1: Clear CAVE_TEMP for burning oil */
 	for (y = 0; y < DUNGEON_HGT; y++) {
 		for (x = 0; x < DUNGEON_WID; x++) {
@@ -862,6 +868,12 @@ static void process_environment(void)
 							int dam = damroll(2, 2) + p_ptr->depth / 5;
 							mon_take_hit(m_idx, dam, &fear, " melts.", FALSE, FALSE);
 						}
+						else if (feat == FEAT_OIL) {
+							/* Monsters slip on oil like the player does */
+							if (rand_int(2) == 1) {
+								m_ptr->stunned += rand_range(1, 10);
+							}
+						}
 						else if (feat == FEAT_OIL_BURNING) {
 							bool fear = FALSE;
 							int dam = damroll(2, 2) + p_ptr->depth / 5;
@@ -930,8 +942,11 @@ static void process_active_terrain(void) {
                 int ny = y + ddy[dir];
                 int nx = x + ddx[dir];
 
-                /* Swap with adjacent floor only */
-                if (in_bounds(ny, nx) && cave_feat[ny][nx] == FEAT_FLOOR) {
+                /* Swap with adjacent floor only, not occupied by a monster or player */
+                if (in_bounds(ny, nx)
+                    && cave_feat[ny][nx] == FEAT_FLOOR
+                    && cave_m_idx[ny][nx] == 0
+                    && !(ny == p_ptr->py && nx == p_ptr->px)) {
                     /* Swap Feature */
                     cave_feat[ny][nx] = FEAT_WALL_EXTRA;
                     cave_feat[y][x] = FEAT_FLOOR;
@@ -1009,6 +1024,82 @@ static void process_world(void)
         shift_timer = 0;
     }
 
+	/*** Dream Dimension Effects ***/
+	if (p_ptr->inside_special == SPECIAL_DREAM)
+	{
+		static int dream_drain_timer = 0;
+		static int dream_slip_timer = 0;
+
+		dream_drain_timer++;
+		dream_slip_timer++;
+
+		/* Sanity drain — 1 point per ~100 turns */
+		if (dream_drain_timer >= 100)
+		{
+			dream_drain_timer = 0;
+			take_sanity_hit(1, "the dream realm");
+		}
+
+		/* Reality-slip events — every ~200-500 turns */
+		if (dream_slip_timer >= 200 + rand_int(300))
+		{
+			dream_slip_timer = 0;
+
+			/* Choose a random reality-slip effect */
+			switch (rand_int(5))
+			{
+				case 0:
+					msg_print("The dream shifts around you...");
+					/* Small teleport */
+					teleport_player(10);
+					break;
+				case 1:
+					msg_print("The walls ripple like water!");
+					/* Add temporary hallucination */
+					if (!p_ptr->image)
+						set_image(10 + rand_int(20));
+					break;
+				case 2:
+					msg_print("You hear whispers in a language you almost understand.");
+					take_sanity_hit(1, "dream whispers");
+					break;
+				case 3:
+					msg_print("The floor beneath you softens like flesh.");
+					/* Visual effect only — floor flicker */
+					p_ptr->redraw |= PR_MAP;
+					break;
+				case 4:
+					msg_print("For an instant, you see yourself from above.");
+					/* Map memory jumble */
+					wiz_lite();
+					break;
+			}
+
+			/* Fire Lua hook for custom dream events */
+			lua_on_dream_slip();
+		}
+
+		/* Nightmare spawn at zero sanity */
+		if (p_ptr->csane <= 0 && !(turn % 50))
+		{
+			int tries;
+			for (tries = 0; tries < 5; tries++)
+			{
+				int ny = p_ptr->py + rand_int(10) - 5;
+				int nx = p_ptr->px + rand_int(10) - 5;
+				if (cave_floor_bold(ny, nx))
+				{
+					msg_print("A nightmare takes form!");
+					/* Spawn a tough monster */
+					place_monster_aux(ny, nx,
+						rand_int(MAX_R_IDX - 1) + 1,
+						0);
+					break;
+				}
+			}
+		}
+	}
+
 	/* Every 10 game turns */
 	/* Unstable Scroll Incubation */
 	if (p_ptr->scroll_delay > 0)
@@ -1031,6 +1122,29 @@ static void process_world(void)
 			trigger_unstable_effect(p_ptr->scroll_pending_effect, FALSE);
 		}
 	}
+
+	/* Volatile potion incubation tick */
+	if (p_ptr->potion_delay > 0)
+	{
+		p_ptr->potion_delay--;
+
+		/* Atmospheric messages */
+		if (rand_int(100) < 50)
+		{
+			switch (rand_int(3))
+			{
+				case 0: msg_print("Your stomach gurgles ominously."); break;
+				case 1: msg_print("You feel a chemical burn spreading inside you."); break;
+				case 2: msg_print("Your blood starts to tingle strangely."); break;
+			}
+		}
+
+		if (p_ptr->potion_delay == 0)
+		{
+			trigger_volatile_potion(p_ptr->potion_pending_effect, FALSE);
+		}
+	}
+
 	if (turn % 10)
 		return;
 
@@ -1251,11 +1365,19 @@ static void process_world(void)
 	/*** Process the monsters ***/
 
 	/* Check for creature generation. Changed -KMW- */
-	if ((rand_int(MAX_M_ALLOC_CHANCE) == 0) &&
-		(p_ptr->inside_special == 0))
 	{
-		/* Make a new monster */
-		(void) alloc_monster(MAX_SIGHT + 5, FALSE);
+		int alloc_chance = MAX_M_ALLOC_CHANCE;
+		if (op_ptr->opt[OPT_monster_few])
+			alloc_chance = MAX_M_ALLOC_CHANCE * 2;
+		else if (op_ptr->opt[OPT_monster_lots])
+			alloc_chance = MAX_M_ALLOC_CHANCE / 2;
+
+		if ((rand_int(alloc_chance) == 0) &&
+			(p_ptr->inside_special == 0))
+		{
+			/* Make a new monster */
+			(void) alloc_monster(MAX_SIGHT + 5, FALSE);
+		}
 	}
 
 	/* Hack -- Check for creature regeneration */
@@ -1673,6 +1795,12 @@ static void process_world(void)
 			
 
 			p_ptr->god_favor -= mns;
+		}
+
+		/* Decrement invocation cooldown */
+		if (p_ptr->invoke_cooldown > 0)
+		{
+			p_ptr->invoke_cooldown--;
 		}
 	}
 
@@ -2337,6 +2465,13 @@ static void process_command(void)
 		case 'p':
 		{
 			do_cmd_pray();
+			break;
+		}
+
+		/* Invoke your deity's power */
+		case 'P':
+		{
+			do_cmd_invoke();
 			break;
 		}
 
@@ -3326,6 +3461,9 @@ static void dungeon(void)
 	if (p_ptr->depth)
 		do_cmd_feeling();
 
+	/* Lua event: level loaded */
+	lua_on_level_load();
+
 
 	/*** Process this dungeon level ***/
 
@@ -3348,6 +3486,9 @@ static void dungeon(void)
 
 		/* Process the player */
 		process_player();
+
+		/* Lua event: every turn */
+		lua_on_turn();
 
 		/* Notice stuff */
 		if (p_ptr->notice)
@@ -3964,6 +4105,9 @@ void play_game(bool new_game)
 	{
 		generate_cave();
 	}
+
+	/* Lua event: new level generated */
+	lua_on_level_gen();
 	}
 
 	/* Hack -- update all info. */

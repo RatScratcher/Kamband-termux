@@ -7480,9 +7480,9 @@ static void cave_gen(void)
 	/* Pick a base number of monsters.
 	 * Each alloc_monster may spawn extra monsters via groups/pits/hordes,
 	 * so we keep the base count modest and rely on the overflow guard. */
-	i = (MIN_M_ALLOC_LEVEL + randint(8)) * 8;
+	i = (MIN_M_ALLOC_LEVEL + randint(8)) * 16;
 
-	if (!dun->crowded) i += 120;
+	if (!dun->crowded) i += 240;
 
 	i = i + k;
 

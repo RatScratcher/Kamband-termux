@@ -759,6 +759,24 @@ void map_info(int y, int x, byte * ap, char *cp)
             /* Cover Color */
             a = get_cover_color(y, x, a);
 
+            /* Tactical cover overlay: bright visual indicators */
+            if (show_cover_overlay)
+            {
+                int cv = get_cover_at(y, x);
+                if (cv >= COVER_HEAVY)
+                    a = TERM_L_RED;
+                else if (cv >= COVER_MEDIUM)
+                    a = TERM_ORANGE;
+                else if (cv >= COVER_LIGHT)
+                {
+                    int ft = cave_feat[y][x];
+                    bool is_conc = (ft == FEAT_FOG || ft == FEAT_FOG_DENSE ||
+                                    ft == FEAT_SMOKE || ft == FEAT_CHAOS_FOG ||
+                                    ft == FEAT_TALL_GRASS || ft == FEAT_REEDS);
+                    a = is_conc ? TERM_L_BLUE : TERM_YELLOW;
+                }
+            }
+
 			/* Elevation Symbol */
 			(*cp) = elev_symbol(y, x, (*cp));
 
@@ -865,6 +883,24 @@ void map_info(int y, int x, byte * ap, char *cp)
 
             /* Cover Color */
             a = get_cover_color(y, x, a);
+
+            /* Tactical cover overlay: bright visual indicators */
+            if (show_cover_overlay)
+            {
+                int cv = get_cover_at(y, x);
+                if (cv >= COVER_HEAVY)
+                    a = TERM_L_RED;
+                else if (cv >= COVER_MEDIUM)
+                    a = TERM_ORANGE;
+                else if (cv >= COVER_LIGHT)
+                {
+                    int ft = cave_feat[y][x];
+                    bool is_conc = (ft == FEAT_FOG || ft == FEAT_FOG_DENSE ||
+                                    ft == FEAT_SMOKE || ft == FEAT_CHAOS_FOG ||
+                                    ft == FEAT_TALL_GRASS || ft == FEAT_REEDS);
+                    a = is_conc ? TERM_L_BLUE : TERM_YELLOW;
+                }
+            }
 
 			/* Elevation Symbol */
 			(*cp) = elev_symbol(y, x, (*cp));
@@ -3448,6 +3484,12 @@ void cave_set_feat(int y, int x, int feat)
 	/* Change the feature */
 	cave_feat[y][x] = feat;
 
+	/* Auto-detect per-level activity flags */
+	if (feat >= FEAT_BOULDER_N && feat <= FEAT_BOULDER_W)
+		level_has_boulders = TRUE;
+	if (feat == FEAT_OIL_BURNING)
+		level_has_oil = TRUE;
+
 	/* Notice */
 	note_spot(y, x);
 
@@ -4038,8 +4080,25 @@ bool elev_allows_move(int sy, int sx, int dy, int dx, bool flying)
         return FALSE;
     }
 
-    /* Small elevation change - can usually manage */
-    return TRUE;
+    /* Small elevation change (e.g. ground → hill):
+     * Non-fliers still need a climbing feature to reach elevated terrain.
+     * This blocks ground-level monsters from stepping onto hill/high/cliff
+     * tiles — they are elevated landforms, not gentle slopes. */
+    {
+        int src_feat = cave_feat[sy][sx];
+        bool has_access =
+            (feat == FEAT_RAMP || feat == FEAT_STAIRS ||
+             feat == FEAT_LADDER || feat == FEAT_ROPE ||
+             feat == FEAT_CLIMBABLE || feat == FEAT_ESCAPE_PIT ||
+             src_feat == FEAT_LADDER || src_feat == FEAT_ROPE ||
+             src_feat == FEAT_STAIRS || src_feat == FEAT_RAMP ||
+             src_feat == FEAT_ESCAPE_PIT);
+
+        if (has_access) return TRUE;
+        if (flying) return TRUE;
+
+        return FALSE;
+    }
 }
 
 /*
@@ -4179,4 +4238,71 @@ int get_movement_cost(int y, int x)
     int elev_cost = elev_movement_cost(p_ptr->py, p_ptr->px, y, x);
 
     return (base_cost * elev_cost) / 100;
+}
+
+
+/*
+ * Rebuild the floor-tile cache by scanning the entire grid.
+ * Called once after level generation and whenever floor tiles change
+ * significantly (e.g. earthquake, destruction).
+ *
+ * Dynamic allocation avoids stack overflow on 400x400 grids.
+ */
+void rebuild_floor_cache(void)
+{
+	int y, x;
+	int total = DUNGEON_HGT * DUNGEON_WID;
+
+	/* Free old cache if it exists */
+	if (floor_tile_y)
+	{
+		free(floor_tile_y);
+		free(floor_tile_x);
+		floor_tile_y = NULL;
+		floor_tile_x = NULL;
+	}
+
+	/* First pass: count floor tiles */
+	floor_tile_count = 0;
+	for (y = 0; y < DUNGEON_HGT; y++)
+		for (x = 0; x < DUNGEON_WID; x++)
+			if (cave_floor_bold(y, x))
+				floor_tile_count++;
+
+	/* Allocate exactly enough space */
+	if (floor_tile_count > 0)
+	{
+		floor_tile_y = malloc(floor_tile_count * sizeof(s16b));
+		floor_tile_x = malloc(floor_tile_count * sizeof(s16b));
+
+		/* Second pass: fill the cache */
+		floor_tile_count = 0;
+		for (y = 0; y < DUNGEON_HGT; y++)
+			for (x = 0; x < DUNGEON_WID; x++)
+				if (cave_floor_bold(y, x))
+				{
+					floor_tile_y[floor_tile_count] = (s16b)y;
+					floor_tile_x[floor_tile_count] = (s16b)x;
+					floor_tile_count++;
+				}
+	}
+}
+
+
+/*
+ * Pick a random floor tile from the cache.
+ * Returns TRUE and sets *y, *x on success.
+ * Returns FALSE if the cache is empty or not built.
+ */
+bool random_floor_location(int *y, int *x)
+{
+	int idx;
+
+	if (floor_tile_count <= 0)
+		return (FALSE);
+
+	idx = rand_int(floor_tile_count);
+	*y = (int)floor_tile_y[idx];
+	*x = (int)floor_tile_x[idx];
+	return (TRUE);
 }

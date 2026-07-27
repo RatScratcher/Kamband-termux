@@ -4625,7 +4625,7 @@ static void terrain_gen(void) {
 
   /* Pick a base number of monsters */
   i = ((daytime ? MIN_M_ALLOC_WILD_DAY : MIN_M_ALLOC_WILD_NIGHT) +
-       randint(4)) * 4;
+       randint(4)) * 8;
 
   /* Put some monsters in the dungeon */
   /* But not in the town! */
@@ -7480,9 +7480,9 @@ static void cave_gen(void)
 	/* Pick a base number of monsters.
 	 * Each alloc_monster may spawn extra monsters via groups/pits/hordes,
 	 * so we keep the base count modest and rely on the overflow guard. */
-	i = (MIN_M_ALLOC_LEVEL + randint(8)) * 16;
+	i = (MIN_M_ALLOC_LEVEL + randint(8)) * 32;
 
-	if (!dun->crowded) i += 240;
+	if (!dun->crowded) i += 480;
 
 	i = i + k;
 

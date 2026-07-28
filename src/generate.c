@@ -5896,12 +5896,19 @@ static void build_sector_shifting_maze(int y0, int x0)
         int ty = rand_range(y1 + 3, y2 - 3);
         int tx = rand_range(x1 + 3, x2 - 3);
         universal_stamp(ty, tx, wall_stamp);
+    }
 
-        /* NEW: Mark the sector's stamped walls as active */
+    /* Mark only a sparse subset of walls as active to keep the maze feel
+       without overwhelming the dungeon with wandering wall tiles. */
+    {
+        int count = 0, max_active = rand_range(12, 25);
         for (y = y1; y <= y2; y++) {
             for (x = x1; x <= x2; x++) {
-                if (cave_feat[y][x] == FEAT_WALL_EXTRA) {
+                if (cave_feat[y][x] == FEAT_WALL_EXTRA
+                    && count < max_active
+                    && rand_int(3) == 0) {
                     cave_info[y][x] |= CAVE_ACTIVE;
+                    count++;
                 }
             }
         }

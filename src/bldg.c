@@ -2425,6 +2425,9 @@ void complete_quest(void)
 	quest_status[p_ptr->which_quest - 1] = QUEST_COMPLETED;
 	mprint(MSG_BONUS, "You have completed your quest.");
 	msg_print(NULL);
+
+	/* Lua event: quest completed */
+	lua_on_quest_complete();
 }
 
 /*

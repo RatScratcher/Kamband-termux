@@ -299,14 +299,27 @@ void wipe_o_list(void)
 
 	o_ptr = o_list;
 
-	/* Delete all dungeon items. */
+	/* Delete all dungeon items. Preserving inventory and equipment. */
 	while (o_ptr)
 	{
+		int i;
+		bool is_equipped = FALSE;
+
 		/* Access the "next" object */
 		o_nxt = o_ptr->next_global;
 
-		/* Object not currently in player's inventory. */
-		if (o_ptr->stack != STACK_INVEN)
+		/* Check if object is currently equipped */
+		for (i = 0; i < EQUIP_MAX; i++)
+		{
+			if (equipment[i] == o_ptr)
+			{
+				is_equipped = TRUE;
+				break;
+			}
+		}
+
+		/* Object not currently in player's inventory or equipment. */
+		if (o_ptr->stack != STACK_INVEN && !is_equipped)
 		{
 			/* Hack -- Preserve unknown artifacts. */
 			if ((p_ptr->preserve || !character_dungeon) &&
@@ -357,6 +370,7 @@ static byte tval_order_init[] = {
 	TV_FOOD,
 	TV_FLASK,
 	TV_POTION,
+	TV_VOLATILE_POTION,
 	TV_SCROLL,
 	TV_TEXT,
 	TV_ROD,
@@ -385,6 +399,9 @@ static byte tval_order_init[] = {
 	TV_CHEST,
 	TV_SPIKE,
 	TV_RANDART,
+	TV_TOME,
+	TV_STRANGE_ARTIFACT,
+	TV_UNSTABLE_SCROLL,
 	TV_INGRED,
 	TV_CORPSE,
 	TV_JUNK,
@@ -1213,6 +1230,7 @@ static s32b object_value_base(object_type * o_ptr)
 
 			/* Un-aware Potions */
 		case TV_POTION:
+		case TV_VOLATILE_POTION:
 			return (20L);
 
 			/* Un-aware Scrolls */
@@ -1606,6 +1624,7 @@ bool tval_can_stack(s16b tval)
 		case TV_SHOT:
 		case TV_FOOD:
 		case TV_POTION:
+		case TV_VOLATILE_POTION:
 		case TV_SCROLL:
 		case TV_CORPSE:
 		case TV_FLASK:
@@ -1672,6 +1691,7 @@ bool object_similar(object_type * o_ptr, object_type * j_ptr)
 			/* Food and Potions and Scrolls */
 		case TV_FOOD:
 		case TV_POTION:
+		case TV_VOLATILE_POTION:
 		case TV_FLASK:
 		case TV_SPIKE:
 		case TV_SCROLL:
@@ -3162,8 +3182,25 @@ void drop_near(object_type * j_ptr, bool do_dam, int y, int x)
 		}
 
 
-		/* Find a grid */
-		for (i = 0; !flag; i++)
+		/* Use the floor-tile cache first (fast path) */
+		if (!flag && floor_tile_count > 0)
+		{
+			for (i = 0; i < 50; i++)
+			{
+				if (!random_floor_location(&ty, &tx))
+					break;
+
+				/* Require floor space */
+				if (!cave_clean_bold(ty, tx))
+					continue;
+
+				flag = TRUE;
+				break;
+			}
+		}
+
+		/* Find a grid (with outer bound to prevent infinite loop) */
+		for (i = 0; !flag && i < 10000; i++)
 		{
 			/* Bounce around */
 			if (i < 1000)
@@ -3207,17 +3244,16 @@ void drop_near(object_type * j_ptr, bool do_dam, int y, int x)
 	/* Item isn't dead yet. */
 	if (!hack_dead)
 	{
+		bool placed;
 
 		/* Give it to the floor */
-		floor_carry(ty, tx, j_ptr);
+		placed = floor_carry(ty, tx, j_ptr);
 
-		/* Torch on oil -> ignite */
-		if (j_ptr->tval == TV_LITE && j_ptr->sval == SV_LITE_TORCH && cave_feat[ty][tx] == FEAT_OIL)
+		/* Lit torch/lantern on oil -> ignite -- only if j_ptr is still valid */
+		if (placed && j_ptr->tval == TV_LITE && j_ptr->pval > 0 &&
+		    feat_is_oil(cave_feat[ty][tx]))
 		{
-			cave_set_feat(ty, tx, FEAT_OIL_BURNING);
-			cave[ty][tx].fuel = 10 + rand_int(11);
-			note_spot(ty, tx);
-			lite_spot(ty, tx);
+			ignite_oil_tile(ty, tx);
 		}
 
 		/* Sound */
@@ -3335,6 +3371,30 @@ void place_object(int y, int x, bool good, bool great)
 
 
 /*
+ * Option 7: biome trap flavor.
+ *
+ * A trap sprung in a non-stone biome has a chance to be the biome's
+ * preferred trap instead of a fully random one.  Indexed by BIOME_*.
+ * The preferred traps are never trap doors or crushing traps, so the
+ * special exclusions in pick_trap() below never apply to them.
+ */
+typedef struct
+{
+	byte feat;   /* Preferred trap feature (0 = none) */
+	byte chance; /* Chance (0-100) to force it */
+} biome_trap_bias_entry;
+
+static const biome_trap_bias_entry biome_trap_bias[5] =
+{
+	{0, 0},                       /* BIOME_STONE: no bias */
+	{FEAT_TRAP_HEAD + 0x06, 45},  /* BIOME_LAVA: fire traps */
+	{FEAT_TRAP_HEAD + 0x0D, 45},  /* BIOME_ICE: numbing frost gas */
+	{FEAT_TRAP_HEAD + 0x0E, 45},  /* BIOME_SWAMP: poison gas */
+	{FEAT_TRAP_HEAD + 0x0E, 45},  /* BIOME_FUNGAL: venomous spores */
+};
+
+
+/*
  * Hack -- instantiate a trap
  *
  * XXX XXX XXX This routine should be redone to reflect trap "level".
@@ -3350,11 +3410,28 @@ void pick_trap(int y, int x)
 	if (cave_feat[y][x] != FEAT_INVIS)
 		return;
 
+	/* Option 7: biome trap flavor -- prefer the biome's own trap type */
+	{
+		int biome = cave_biome[y][x];
+
+		/* Defensive clamp (old/hacked savefiles) */
+		if (biome < BIOME_STONE || biome > BIOME_FUNGAL)
+			biome = BIOME_STONE;
+
+		if (biome != BIOME_STONE &&
+			biome_trap_bias[biome].feat != 0 &&
+			rand_int(100) < biome_trap_bias[biome].chance)
+		{
+			cave_set_feat(y, x, biome_trap_bias[biome].feat);
+			return;
+		}
+	}
+
 	/* Pick a trap */
 	while (1)
 	{
 		/* Hack -- pick a trap */
-		int r = rand_int(20);
+		int r = rand_int(21);
 		if (r < 16)
 		{
 			feat = FEAT_TRAP_HEAD + r;
@@ -3366,6 +3443,10 @@ void pick_trap(int y, int x)
 		else if (r == 17)
 		{
 			feat = FEAT_TRAP_DARK;
+		}
+		else if (r == 18)
+		{
+			feat = FEAT_TRAP_BOULDER_START;
 		}
 		else
 		{
@@ -3705,7 +3786,15 @@ bool explode_object(object_type * o_ptr, int y, int x)
 
 	if (o_ptr->tval == TV_FLASK)
 	{
-		fire_explosion(y, x, GF_FIRE, 5, o_ptr->number * damroll(2, 6));
+		bool fiery = (cave_feat[y][x] == FEAT_SHAL_LAVA ||
+		              cave_feat[y][x] == FEAT_DEEP_LAVA ||
+		              feat_is_burning_oil(cave_feat[y][x]));
+
+		if (fiery) {
+			fire_explosion(y, x, GF_FIRE, 1, o_ptr->number * damroll(2, 6));
+		} else {
+			return FALSE; /* destroyed normally, no explosion */
+		}
 	}
 	else
 	{

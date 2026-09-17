@@ -419,6 +419,42 @@ static void prt_depth(void)
 		sprintf(depths, "Lev %d", p_ptr->depth);
 	}
 
+	if (character_generated && p_ptr->depth > 0)
+	{
+		byte biome = cave_biome[p_ptr->py][p_ptr->px];
+		char biome_name[16];
+		switch (biome)
+		{
+			case BIOME_LAVA: strcpy(biome_name, "Mag"); break;
+			case BIOME_ICE: strcpy(biome_name, "Ice"); break;
+			case BIOME_SWAMP: strcpy(biome_name, "Smp"); break;
+			case BIOME_FUNGAL: strcpy(biome_name, "Fng"); break;
+			default: strcpy(biome_name, ""); break;
+		}
+		if (biome_name[0])
+		{
+			char temp[48];
+			if (depth_in_feet)
+			{
+				sprintf(temp, "%s %d'", biome_name, p_ptr->depth * 50);
+			}
+			else
+			{
+				sprintf(temp, "%s L%d", biome_name, p_ptr->depth);
+			}
+
+			if (strlen(temp) <= 9)
+			{
+				strcpy(depths, temp);
+			}
+			else
+			{
+				temp[9] = '\0';
+				strcpy(depths, temp);
+			}
+		}
+	}
+
 	/* Right-Adjust the "depth", and clear old values */
 	prt(format("%7s", depths), ROW_DEPTH, COL_DEPTH);
 }
@@ -2315,6 +2351,34 @@ static void god_bonus(int god, int goodness, bool do_print)
 }
 
 
+/*
+ * Compute the player's favor tier with their current god.
+ * Based on god_favor relative to -200000..+200000 scale.
+ * Tier  5 — Avatared  (god_favor > 200000) — requires special event
+ * Tier  4 — Chosen    (god_favor > 75000)
+ * Tier  3 — Favored   (god_favor > 25000)
+ * Tier  2 — Accepted  (god_favor > 0)
+ * Tier  1 — Watched   (god_favor > -25000)
+ * Tier  0 — Damned    (god_favor <= -25000) — can't invoke
+ */
+void compute_favor_tier(void)
+{
+	int f = p_ptr->god_favor;
+
+	if (f > 200000)
+		p_ptr->favor_tier = 5;
+	else if (f > 75000)
+		p_ptr->favor_tier = 4;
+	else if (f > 25000)
+		p_ptr->favor_tier = 3;
+	else if (f > 0)
+		p_ptr->favor_tier = 2;
+	else if (f > -25000)
+		p_ptr->favor_tier = 1;
+	else
+		p_ptr->favor_tier = 0;
+}
+
 static void god_effect(int god, int badness)
 {
 	cptr name = deity_info[god - 1].name;
@@ -2324,6 +2388,9 @@ static void god_effect(int god, int badness)
 	{
 		do_print = TRUE;
 	}
+
+	/* Compute favor tier each time god_effect runs */
+	compute_favor_tier();
 
 	if (badness > 7)
 	{
@@ -4339,6 +4406,43 @@ void notice_stuff(void)
 }
 
 
+static void print_biome_sector_message(byte biome, byte sector)
+{
+	const char *sect_name;
+	switch (sector)
+	{
+		case SECTOR_RUINS: sect_name = "ruins"; break;
+		case SECTOR_CAVERN: sect_name = "cavern"; break;
+		case SECTOR_PLAZA: sect_name = "plaza"; break;
+		case SECTOR_DARK: sect_name = "maze"; break;
+		case SECTOR_SHIFTING: sect_name = "shifting maze"; break;
+		case SECTOR_HILL: sect_name = "hills"; break;
+		case SECTOR_PIT: sect_name = "pits"; break;
+		default: sect_name = "caverns"; break;
+	}
+
+	switch (biome)
+	{
+		case BIOME_LAVA:
+			msg_format("The air grows hot and sulfurous. You enter a magma %s.", sect_name);
+			break;
+		case BIOME_ICE:
+			msg_format("A freezing chill grips you. You enter a frozen %s.", sect_name);
+			break;
+		case BIOME_SWAMP:
+			msg_format("The ground turns damp and muddy. You enter a swampy %s.", sect_name);
+			break;
+		case BIOME_FUNGAL:
+			msg_format("Spores drift through the air. You enter a fungal %s.", sect_name);
+			break;
+		case BIOME_STONE:
+		default:
+			msg_format("The environment returns to cold, dark stone %s.", sect_name);
+			break;
+	}
+}
+
+
 /*
  * Handle "p_ptr->update"
  */
@@ -4439,6 +4543,25 @@ void update_stuff(void)
 	{
 		p_ptr->update &= ~(PU_MONSTERS);
 		update_monsters(FALSE);
+	}
+
+	/* Check for biome or sector change */
+	if (character_generated && !character_icky && p_ptr->depth > 0)
+	{
+		byte current_biome = cave_biome[p_ptr->py][p_ptr->px];
+		byte current_sector = cave_sector[p_ptr->py][p_ptr->px];
+
+		if (p_ptr->old_biome != current_biome || p_ptr->old_sector != current_sector)
+		{
+			/* Do not print stone ruins message right when entering the level to avoid redundancy */
+			if (p_ptr->old_biome != 255 || current_biome != BIOME_STONE || current_sector != SECTOR_RUINS)
+			{
+				print_biome_sector_message(current_biome, current_sector);
+			}
+			p_ptr->old_biome = current_biome;
+			p_ptr->old_sector = current_sector;
+			p_ptr->redraw |= (PR_DEPTH);
+		}
 	}
 }
 

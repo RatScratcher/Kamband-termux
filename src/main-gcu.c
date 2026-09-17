@@ -348,7 +348,9 @@ static void keymap_game_prepare(void)
 	/* Force "Ctrl-Z" to suspend */
 	game_termios.c_cc[VSUSP] = (char)26;
 
-	/* Hack -- Leave "VSTART/VSTOP" alone */
+	/* Hack -- Disable VSTART/VSTOP so Ctrl-S/Ctrl-Q reach the game */
+	game_termios.c_cc[VSTART] = (char)-1;
+	game_termios.c_cc[VSTOP] = (char)-1;
 
 	/* Disable the standard control characters */
 	game_termios.c_cc[VQUIT] = (char)-1;
@@ -374,7 +376,9 @@ static void keymap_game_prepare(void)
 	/* Force "Ctrl-Z" to suspend */
 	game_termio.c_cc[VSUSP] = (char)26;
 
-	/* Hack -- Leave "VSTART/VSTOP" alone */
+	/* Hack -- Disable VSTART/VSTOP so Ctrl-S/Ctrl-Q reach the game */
+	game_termio.c_cc[VSTART] = (char)-1;
+	game_termio.c_cc[VSTOP] = (char)-1;
 
 	/* Disable the standard control characters */
 	game_termio.c_cc[VQUIT] = (char)-1;

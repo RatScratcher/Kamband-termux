@@ -2211,11 +2211,12 @@ static void cast_bizarre_spell(int m_idx, int thrown_spell, bool direct, int py,
  * Note the special "MFLAG_NICE" flag, which prevents a monster from using
  * any spell attacks until the player has had a single chance to move.
  */
-static void handle_tactical_lure(int m_idx)
+static void handle_tactical_lure(int m_idx, int target_y, int target_x)
 {
 	monster_type *m_ptr = &m_list[m_idx];
 	monster_race *r_ptr = &r_info[m_ptr->r_idx];
 	char m_name[80];
+	char target_name[80];
 	bool blind = (p_ptr->blind ? TRUE : FALSE);
 	bool seen = (!blind && m_ptr->ml);
 
@@ -2223,13 +2224,33 @@ static void handle_tactical_lure(int m_idx)
 
 	if (seen)
 	{
-		if (r_ptr->flags2 & RF2_SMART)
+		/* Check if the target is another monster (not the player) */
+		int target_m_idx = cave_m_idx[target_y][target_x];
+		if (target_m_idx > 0)
 		{
-			msg_format("%^s sneers and begins a tactical retreat to lure you!", m_name);
+			/* Targeting another monster — describe the lure target */
+			monster_type *target_ptr = &m_list[target_m_idx];
+			monster_desc(target_name, target_ptr, 0x00);
+			if (r_ptr->flags2 & RF2_SMART)
+			{
+				msg_format("%^s sneers and begins a tactical retreat to lure %s!", m_name, target_name);
+			}
+			else
+			{
+				msg_format("%^s backs away, attempting to lure %s!", m_name, target_name);
+			}
 		}
 		else
 		{
-			msg_format("%^s backs away, attempting to lure you!", m_name);
+			/* Targeting the player — original message */
+			if (r_ptr->flags2 & RF2_SMART)
+			{
+				msg_format("%^s sneers and begins a tactical retreat to lure you!", m_name);
+			}
+			else
+			{
+				msg_format("%^s backs away, attempting to lure you!", m_name);
+			}
 		}
 	}
 }
@@ -2602,7 +2623,9 @@ bool make_attack_spell(int m_idx)
 	if (num == 0)
 	{
 		m_ptr->tactical_retreat = TRUE;
-		handle_tactical_lure(m_idx);
+		/* Only pets should display the lure message — non-pets flee silently */
+		if (m_ptr->is_pet)
+			handle_tactical_lure(m_idx, py, px);
 		return (FALSE);
 	}
 
@@ -3040,7 +3063,7 @@ static int mon_will_run(int m_idx)
  * being close enough to chase directly.  I have no idea what will
  * happen if you combine "smell" with low "aaf" values.
  */
-static bool get_moves_aux(int m_idx, int *yp, int *xp)
+bool get_moves_aux(int m_idx, int *yp, int *xp)
 {
 	int py = p_ptr->py;
 	int px = p_ptr->px;
@@ -3082,7 +3105,10 @@ static bool get_moves_aux(int m_idx, int *yp, int *xp)
 	/* Monster is too far away to notice the player */
 	if (cave_cost[y1][x1] > MONSTER_FLOW_DEPTH)
 		return (FALSE);
-	if (cave_cost[y1][x1] > r_ptr->aaf)
+	/* Pets always sense their master (bond/tether): a low aaf must not cut
+	 * off their flow guidance, or pets can never path out of a pit via the
+	 * access point (the flow route is often longer than the straight line). */
+	if (cave_cost[y1][x1] > r_ptr->aaf && !m_ptr->is_pet)
 		return (FALSE);
 
 	/* Hack -- Player can see us, run towards him */
@@ -3353,8 +3379,13 @@ static bool emit_coordination_command(int m_idx)
 	if (!player_has_los_bold(my, mx))
 		return FALSE;
 
-	/* Don't spam: limit to roughly 1 command per 5 turns */
-	if (m_ptr->coord_age > 0 && m_ptr->coord_age < 5)
+	/* Don't spam: count the command cooldown down every turn and allow a
+	 * fresh command only roughly once per 5 turns (smart monsters clear
+	 * their own command immediately, so without this tick the age never
+	 * decays and they would re-issue every single turn). */
+	if (m_ptr->coord_age > 0)
+		m_ptr->coord_age--;
+	if (m_ptr->coord_age > COORD_MAX_AGE - 5)
 		return FALSE;
 
 	int py = p_ptr->py;
@@ -3392,6 +3423,11 @@ static bool emit_coordination_command(int m_idx)
 		monster_type *t_ptr = &m_list[i];
 		if (t_ptr->hp <= 0)
 			continue;
+
+		/* The issuer manages its own command state below */
+		if (i == m_idx)
+			continue;
+
 		int d = distance(my, mx, t_ptr->fy, t_ptr->fx);
 		if (d > COORD_RADIUS)
 			continue;
@@ -3446,33 +3482,24 @@ static bool emit_coordination_command(int m_idx)
 	m_ptr->coord_command = command;
 	m_ptr->coord_age = COORD_MAX_AGE;
 
-	/* Visual feedback: nearby monsters react */
-	for (int i = 1; i < m_max; i++)
+	/* Visual feedback: at most ONE message per issuing monster per turn, and
+	 * never about the issuer itself (it cannot rally itself). */
+	if (m_ptr->ml && player_has_los_bold(my, mx))
 	{
-		monster_type *t_ptr = &m_list[i];
-		int d = distance(my, mx, t_ptr->fy, t_ptr->fx);
-		if (d <= 3 && t_ptr->ml && player_has_los_bold(my, mx))
-		{
-			char m_name[80];
-			char t_name[80];
-			monster_desc(m_name, m_ptr, 0);
-			monster_desc(t_name, t_ptr, 0);
+		char m_name[80];
+		monster_desc(m_name, m_ptr, 0);
 
-			switch (command)
-			{
-				case COORD_ATTACK:
-					if (d <= 2)
-						mformat(MSG_NORMAL, "%^s bellows at %^s to attack!", m_name, t_name);
-					break;
-				case COORD_REGROUP:
-					if (d <= 2)
-						mformat(MSG_NORMAL, "%^s orders %^s to fall back!", m_name, t_name);
-					break;
-				case COORD_BARRAGE:
-					if (d <= 2)
-						mformat(MSG_NORMAL, "%^s signals %^s to close in!", m_name, t_name);
-					break;
-			}
+		switch (command)
+		{
+			case COORD_ATTACK:
+				mformat(MSG_NORMAL, "%^s bellows orders to attack!", m_name);
+				break;
+			case COORD_REGROUP:
+				mformat(MSG_NORMAL, "%^s orders its allies to fall back!", m_name);
+				break;
+			case COORD_BARRAGE:
+				mformat(MSG_NORMAL, "%^s signals its allies to close in!", m_name);
+				break;
 		}
 	}
 
@@ -3642,7 +3669,7 @@ static int elev_bias_dir(int m_idx, int dir)
 	int nx = mx + ddx_ddd[dir];
 
 	/* Flying monsters don't care about elevation */
-	if (r_ptr->flags2 & RF2_FLY)
+	if (monster_can_fly(m_ptr))
 		return 0;
 
 	/* Bounds check */
@@ -3708,6 +3735,78 @@ static int cornering_scoring(int y, int x)
 
 
 /*
+ * Find the nearest elevation access tile (ramp/stairs/ladder/...) that is
+ * reachable from (sy, sx) without leaving the current elevation component.
+ *
+ * Used when the monster flow field cannot guide a pet out of a depression
+ * (the pit lies beyond MONSTER_FLOW_DEPTH / aaf): without this the pet would
+ * mill against the pit rim forever instead of walking to the access point.
+ *
+ * Returns TRUE and sets (*ay, *ax) to the access tile (never the start tile).
+ */
+static bool find_nearest_pit_access(int sy, int sx, int *ay, int *ax)
+{
+	int my_elev = get_elevation(sy, sx);
+	int head = 0, tail = 0;
+	int i;
+
+	/* Bounded BFS queue: pits are small (generation radius <= 15), so a
+	 * couple of thousand tiles is far more than enough. */
+#define PIT_ACCESS_MAX 2048
+	static int qy[PIT_ACCESS_MAX];
+	static int qx[PIT_ACCESS_MAX];
+	static bool qvis[DUNGEON_HGT][DUNGEON_WID];
+
+	if (!in_bounds(sy, sx))
+		return FALSE;
+
+	/* Static scratch: clear the visited map before each search */
+	memset(qvis, 0, sizeof(qvis));
+
+	qy[tail] = sy;
+	qx[tail] = sx;
+	qvis[sy][sx] = TRUE;
+	tail++;
+
+	while (head < tail)
+	{
+		int y = qy[head];
+		int x = qx[head];
+		head++;
+
+		/* Found an access tile (never the tile we started on) */
+		if ((y != sy || x != sx) && is_elevation_access(cave_feat[y][x]))
+		{
+			*ay = y;
+			*ax = x;
+			return TRUE;
+		}
+
+		/* Expand 8-way within the same elevation component */
+		for (i = 0; i < 8; i++)
+		{
+			int ny = y + ddy_ddd[i];
+			int nx = x + ddx_ddd[i];
+
+			if (!in_bounds(ny, nx)) continue;
+			if (qvis[ny][nx]) continue;
+			if (get_elevation(ny, nx) != my_elev) continue;
+			if (!cave_floor_bold(ny, nx)) continue;
+			if (tail >= PIT_ACCESS_MAX) continue;
+
+			qvis[ny][nx] = TRUE;
+			qy[tail] = ny;
+			qx[tail] = nx;
+			tail++;
+		}
+	}
+
+	return FALSE;
+#undef PIT_ACCESS_MAX
+}
+
+
+/*
  * Choose "logical" directions for monster movement
  *
  * We store the directions in a special "mm" array
@@ -3735,6 +3834,7 @@ void get_moves(int m_idx, int mm[5])
 		int i_adj;
 
 		/* Check for adjacent enemies (Self Defense) */
+		/* Pass 1: Prioritize monsters that are targeting the player */
 		for (i_adj = 0; i_adj < 8; i_adj++)
 		{
 			int y_adj = m_ptr->fy + ddy_ddd[i_adj];
@@ -3749,11 +3849,44 @@ void get_moves(int m_idx, int mm[5])
 
 				if (!t_ptr->is_pet && !(tr_ptr->flags3 & RF3_FRIENDLY))
 				{
-					/* Enemy found! */
-					found_hostile = TRUE;
-					py = y_adj;
-					px = x_adj;
-					break;
+					/* Check if this monster is targeting the player */
+					bool targeting_player = (t_ptr->ty == p_ptr->py && t_ptr->tx == p_ptr->px);
+					bool adj_to_player = (distance(y_adj, x_adj, p_ptr->py, p_ptr->px) <= 1);
+					if (targeting_player || adj_to_player)
+					{
+						/* Enemy threatening the player! Attack! */
+						found_hostile = TRUE;
+						py = y_adj;
+						px = x_adj;
+						break;
+					}
+				}
+			}
+		}
+
+		/* Pass 2: If no player-threatening enemy found, attack any adjacent enemy (self-defense) */
+		if (!found_hostile)
+		{
+			for (i_adj = 0; i_adj < 8; i_adj++)
+			{
+				int y_adj = m_ptr->fy + ddy_ddd[i_adj];
+				int x_adj = m_ptr->fx + ddx_ddd[i_adj];
+
+				if (!in_bounds(y_adj, x_adj)) continue;
+
+				if (cave_m_idx[y_adj][x_adj] > 0)
+				{
+					monster_type *t_ptr = &m_list[cave_m_idx[y_adj][x_adj]];
+					monster_race *tr_ptr = &r_info[t_ptr->r_idx];
+
+					if (!t_ptr->is_pet && !(tr_ptr->flags3 & RF3_FRIENDLY))
+					{
+						/* Enemy found! */
+						found_hostile = TRUE;
+						py = y_adj;
+						px = x_adj;
+						break;
+					}
 				}
 			}
 		}
@@ -3797,6 +3930,53 @@ void get_moves(int m_idx, int mm[5])
 	{
 		/* Standard targeting */
 		find_target_nearest(m_ptr, r_ptr, &py, &px);
+
+		/* Pet Lure Distraction: when a pet is adjacent, monster may get distracted */
+		{
+			int i_adj;
+			for (i_adj = 0; i_adj < 8; i_adj++)
+			{
+				int y_adj = m_ptr->fy + ddy_ddd[i_adj];
+				int x_adj = m_ptr->fx + ddx_ddd[i_adj];
+
+				if (!in_bounds(y_adj, x_adj)) continue;
+
+				if (cave_m_idx[y_adj][x_adj] > 0)
+				{
+					monster_type *pet_ptr = &m_list[cave_m_idx[y_adj][x_adj]];
+					if (pet_ptr->is_pet)
+					{
+						int lure_chance;
+
+						/* Determine lure chance based on monster intelligence */
+						if (r_ptr->flags2 & RF2_STUPID)
+							lure_chance = 80;  /* Dumb monsters are easy to lure */
+						else if (r_ptr->flags2 & RF2_SMART)
+							lure_chance = 10;  /* Smart monsters are very hard to lure */
+						else
+							lure_chance = 40;  /* Normal monsters: moderate chance */
+
+						if (rand_int(100) < lure_chance)
+						{
+							/* Distracted! Monster targets the pet instead of the player */
+							py = y_adj;
+							px = x_adj;
+
+							/* Message if visible */
+							if (m_ptr->ml)
+							{
+								char m_name[80];
+								char pet_name[80];
+								monster_desc(m_name, m_ptr, 0);
+								monster_desc(pet_name, pet_ptr, 0x00);
+								msg_format("%^s is distracted by %s!", m_name, pet_name);
+							}
+							break;
+						}
+					}
+				}
+			}
+		}
 	}
 
 	y2 = py;
@@ -3807,7 +3987,54 @@ void get_moves(int m_idx, int mm[5])
 	if (flow_by_sound && py == p_ptr->py && px == p_ptr->px)
 	{
 		/* Flow towards the player */
-		(void) get_moves_aux(m_idx, &y2, &x2);
+		if (!get_moves_aux(m_idx, &y2, &x2))
+		{
+			/* No flow guidance (e.g. the pit lies beyond flow depth/aaf):
+			 * if this pet is in a depression below the player, route it to
+			 * the nearest access point so it can climb out and rejoin. */
+			if (m_ptr->is_pet &&
+			    get_elevation(m_ptr->fy, m_ptr->fx) < get_elevation(p_ptr->py, p_ptr->px))
+			{
+				int ay = 0, ax = 0;
+				bool found = FALSE;
+
+				/* Standing on the access tile itself: climb to the higher
+				 * neighbour that is closest to the player. */
+				if (is_elevation_access(cave_feat[m_ptr->fy][m_ptr->fx]))
+				{
+					int best_dist = 99999;
+					int i;
+					for (i = 0; i < 8; i++)
+					{
+						int ny = m_ptr->fy + ddy_ddd[i];
+						int nx = m_ptr->fx + ddx_ddd[i];
+
+						if (!in_bounds(ny, nx)) continue;
+						if (get_elevation(ny, nx) <= get_elevation(m_ptr->fy, m_ptr->fx)) continue;
+						if (!cave_floor_bold(ny, nx)) continue;
+
+						int d = distance(ny, nx, p_ptr->py, p_ptr->px);
+						if (d < best_dist)
+						{
+							best_dist = d;
+							ay = ny;
+							ax = nx;
+							found = TRUE;
+						}
+					}
+				}
+				else if (find_nearest_pit_access(m_ptr->fy, m_ptr->fx, &ay, &ax))
+				{
+					found = TRUE;
+				}
+
+				if (found)
+				{
+					y2 = ay;
+					x2 = ax;
+				}
+			}
+		}
 	}
 #endif
 
@@ -4210,6 +4437,9 @@ static void process_monster(int m_idx)
 	/* Process terrain hazard effects at the start of the monster's turn */
 	mon_process_terrain(m_idx, m_ptr->fy, m_ptr->fx);
 
+	/* Terrain may have killed the monster (drowning, deep lava, etc.) */
+	if (!m_ptr->r_idx) return;
+
 	bool did_open_door;
 	bool did_bash_door;
 	bool did_take_item;
@@ -4523,6 +4753,13 @@ static void process_monster(int m_idx)
 		return;
 	}
 
+	/* Smart Monster State Machine AI Hook */
+	if (monster_is_smart && op_ptr->opt[OPT_monster_smart_ai])
+	{
+		if (execute_smart_ai(m_idx))
+			return;
+	}
+
 	/* Reset */
 	stagger = FALSE;
 
@@ -4618,7 +4855,7 @@ static void process_monster(int m_idx)
 		nx = ox + ddx[d];
 
 		/* Elevation check for all moves. */
-		if (!elev_allows_move(oy, ox, ny, nx, (r_ptr->flags2 & RF2_FLY) || (r_ptr->flags2 & RF2_PASS_WALL))) {
+		if (!elev_allows_move(oy, ox, ny, nx, monster_can_fly(m_ptr) || (r_ptr->flags2 & RF2_PASS_WALL))) {
 			continue;
 		}
 
@@ -4649,19 +4886,35 @@ static void process_monster(int m_idx)
 				}
 			}
 
-			/* Pet AI: Avoid burning oil */
-			if (m_ptr->is_pet && !(r_ptr->flags2 & RF2_FLY)) {
+			/* Pit-escape: a pet/monster already inside a depression (ELEV_LOW)
+			 * may traverse same-elevation pit floor tiles.  Refusing FEAT_PIT
+			 * there would trap it forever and block it from reaching the
+			 * access point that leads back up to the player. */
+			bool pit_escape = (get_elevation(oy, ox) == ELEV_LOW &&
+			                   get_elevation(ny, nx) == ELEV_LOW);
+
+			/* Pet AI: avoid dangerous streamers and pits (oil, lava, acid, ice) */
+			if (m_ptr->is_pet && !monster_can_fly(m_ptr)) {
 				int f = cave_feat[ny][nx];
-				if (f == FEAT_OIL_BURNING && !(r_ptr->flags3 & RF3_IM_FIRE) && !(r_ptr->flags4 & RF4_BR_FIRE)) {
+				if (!pit_escape &&
+				    (f == FEAT_PIT ||
+				     (feat_is_any_oil(f) && !(r_ptr->flags3 & RF3_IM_FIRE) && !(r_ptr->flags4 & RF4_BR_FIRE)) ||
+				     ((f == FEAT_SHAL_LAVA || f == FEAT_DEEP_LAVA) && !(r_ptr->flags3 & RF3_IM_FIRE) && !(r_ptr->flags4 & RF4_BR_FIRE)) ||
+				     (f == FEAT_ACID && !(r_ptr->flags3 & RF3_IM_ACID)) ||
+				     (f == FEAT_ICE && !(r_ptr->flags3 & RF3_IM_COLD))))
+				{
 					do_move = FALSE;
 				}
 			}
 
-			/* Smart monsters avoid hazards */
-			if ((r_ptr->flags2 & RF2_SMART) && !(r_ptr->flags2 & RF2_FLY))
+			/* Smart monsters avoid hazards and pits (same pit-escape exception) */
+			if ((r_ptr->flags2 & RF2_SMART) && !monster_can_fly(m_ptr))
 			{
 				int f = cave_feat[ny][nx];
-				if (f == FEAT_SHAL_LAVA || f == FEAT_DEEP_LAVA || f == FEAT_ACID || f == FEAT_ICE)
+				if (!pit_escape &&
+				    (f == FEAT_PIT ||
+				     f == FEAT_SHAL_LAVA || f == FEAT_DEEP_LAVA || f == FEAT_ACID || f == FEAT_ICE ||
+				     feat_is_any_oil(f)))
 				{
 					do_move = FALSE;
 				}
@@ -4671,7 +4924,7 @@ static void process_monster(int m_idx)
 			if (cave_feat[ny][nx] == FEAT_DEEP_WATER &&
 				!(r_ptr->flags2 & RF2_SWIM) &&
 				!(r_ptr->flags2 & RF2_PASS_WALL) &&
-				!(r_ptr->flags2 & RF2_FLY) &&
+				!monster_can_fly(m_ptr) &&
 				!(r_ptr->flags2 & RF2_AQUATIC))
 				do_move = FALSE;
 
@@ -4679,14 +4932,14 @@ static void process_monster(int m_idx)
 			else if ((cave_feat[ny][nx] == FEAT_DEEP_LAVA) &&
 				((!(r_ptr->flags2 & (RF2_DEEPLAVA))) &&
 					(!(r_ptr->flags2 & (RF2_PASS_WALL))) &&
-					(!(r_ptr->flags2 & (RF2_FLY)))))
+					(!monster_can_fly(m_ptr))))
 				do_move = FALSE;
 
 			/* handle shallow lava -KMW- */
 			else if ((cave_feat[ny][nx] == FEAT_SHAL_LAVA) &&
 				((!(r_ptr->flags3 & (RF3_IM_FIRE))) &&
 					(!(r_ptr->flags2 & (RF2_PASS_WALL))) &&
-					(!(r_ptr->flags2 & (RF2_FLY)))))
+					(!monster_can_fly(m_ptr))))
 				do_move = FALSE;
 
 			/* handle aquatic monsters -KMW- */
@@ -4872,7 +5125,7 @@ static void process_monster(int m_idx)
 		if (do_move && (cave_feat[ny][nx] == FEAT_INVIS ||
 			(cave_feat[ny][nx] >= FEAT_TRAP_HEAD &&
 			cave_feat[ny][nx] <= FEAT_TRAP_TAIL)) &&
-			!(r_ptr->flags2 & RF2_FLY))
+			!monster_can_fly(m_ptr))
 		{
 			if (m_ptr->ml)
 			{
@@ -5087,9 +5340,9 @@ static void process_monster(int m_idx)
 			object_type *o_nxt;
 
 			/* Panic Vector: Ignite Oil */
-			if ((m_ptr->mflag & MFLAG_ON_FIRE) && (cave_feat[ny][nx] == FEAT_OIL))
+			if ((m_ptr->mflag & MFLAG_ON_FIRE) && feat_is_oil(cave_feat[ny][nx]))
 			{
-				cave_set_feat(ny, nx, FEAT_OIL_BURNING);
+				ignite_oil_tile(ny, nx);
 				cave[ny][nx].fuel = 15;
 				lite_spot(ny, nx);
 			}
@@ -5102,6 +5355,9 @@ static void process_monster(int m_idx)
 
 			/* Move the monster */
 			monster_swap(oy, ox, ny, nx);
+
+			/* Apply entry terrain effects to the new tile */
+			mon_process_terrain(m_idx, ny, nx);
 
 			/* Possible disturb */
 			if (m_ptr->ml && (disturb_move ||
@@ -5348,6 +5604,9 @@ void process_monsters(void)
 
 	/* Select encirclement positions once per game turn */
 	select_encirclement_positions();
+
+	/* Decay noise grid for smart AI */
+	decay_noise();
 
 	/* Assume no pets are active */
 	m_pet_num = 0;

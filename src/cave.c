@@ -73,6 +73,34 @@ int distance(int y1, int x1, int y2, int x2)
  *
  * Use the "update_view()" function to determine player line-of-sight.
  */
+
+
+/*
+ * Check if a tile blocks line of sight between two points because of
+ * elevation: the tile is HIGHER than both endpoints.  This is a "ridge"
+ * or hump between two low points - e.g. a ground-level floor tile between
+ * two pit tiles.  Looking from one low point over the hump into the other
+ * low point must fail.
+ */
+static bool elev_ridge_between(int y1, int x1, int y2, int x2, int ty, int tx)
+{
+	int base = MAX(get_elevation(y1, x1), get_elevation(y2, x2));
+
+	return (get_elevation(ty, tx) > base);
+}
+
+
+/*
+ * Check that a tile on the line between (y1,x1) and (y2,x2) does not block
+ * line of sight: it must be floor and must not be an elevation ridge higher
+ * than both endpoints.
+ */
+static bool los_tile_ok(int y1, int x1, int y2, int x2, int ty, int tx)
+{
+	if (!cave_floor_bold_los(ty, tx)) return (FALSE);
+	if (elev_ridge_between(y1, x1, y2, x2, ty, tx)) return (FALSE);
+	return (TRUE);
+}
 bool los(int y1, int x1, int y2, int x2)
 {
 	/* Delta */
@@ -119,7 +147,7 @@ bool los(int y1, int x1, int y2, int x2)
 		{
 			for (ty = y1 + 1; ty < y2; ty++)
 			{
-				if (!cave_floor_bold_los(ty, x1))
+				if (!los_tile_ok(y1, x1, y2, x2, ty, x1))
 					return (FALSE);
 			}
 		}
@@ -129,7 +157,7 @@ bool los(int y1, int x1, int y2, int x2)
 		{
 			for (ty = y1 - 1; ty > y2; ty--)
 			{
-				if (!cave_floor_bold_los(ty, x1))
+				if (!los_tile_ok(y1, x1, y2, x2, ty, x1))
 					return (FALSE);
 			}
 		}
@@ -146,7 +174,7 @@ bool los(int y1, int x1, int y2, int x2)
 		{
 			for (tx = x1 + 1; tx < x2; tx++)
 			{
-				if (!cave_floor_bold_los(y1, tx))
+				if (!los_tile_ok(y1, x1, y2, x2, y1, tx))
 					return (FALSE);
 			}
 		}
@@ -156,7 +184,7 @@ bool los(int y1, int x1, int y2, int x2)
 		{
 			for (tx = x1 - 1; tx > x2; tx--)
 			{
-				if (!cave_floor_bold_los(y1, tx))
+				if (!los_tile_ok(y1, x1, y2, x2, y1, tx))
 					return (FALSE);
 			}
 		}
@@ -176,7 +204,7 @@ bool los(int y1, int x1, int y2, int x2)
 	{
 		if (ay == 2)
 		{
-			if (cave_floor_bold_los(y1 + sy, x1))
+			if (los_tile_ok(y1, x1, y2, x2, y1 + sy, x1))
 				return (TRUE);
 		}
 	}
@@ -186,7 +214,7 @@ bool los(int y1, int x1, int y2, int x2)
 	{
 		if (ax == 2)
 		{
-			if (cave_floor_bold_los(y1, x1 + sx))
+			if (los_tile_ok(y1, x1, y2, x2, y1, x1 + sx))
 				return (TRUE);
 		}
 	}
@@ -223,7 +251,7 @@ bool los(int y1, int x1, int y2, int x2)
 		/* the LOS exactly meets the corner of a tile. */
 		while (x2 - tx)
 		{
-			if (!cave_floor_bold_los(ty, tx))
+			if (!los_tile_ok(y1, x1, y2, x2, ty, tx))
 				return (FALSE);
 
 			qy += m;
@@ -235,7 +263,7 @@ bool los(int y1, int x1, int y2, int x2)
 			else if (qy > f2)
 			{
 				ty += sy;
-				if (!cave_floor_bold_los(ty, tx))
+				if (!los_tile_ok(y1, x1, y2, x2, ty, tx))
 					return (FALSE);
 				qy -= f1;
 				tx += sx;
@@ -272,7 +300,7 @@ bool los(int y1, int x1, int y2, int x2)
 		/* the LOS exactly meets the corner of a tile. */
 		while (y2 - ty)
 		{
-			if (!cave_floor_bold_los(ty, tx))
+			if (!los_tile_ok(y1, x1, y2, x2, ty, tx))
 				return (FALSE);
 
 			qx += m;
@@ -284,7 +312,7 @@ bool los(int y1, int x1, int y2, int x2)
 			else if (qx > f2)
 			{
 				tx += sx;
-				if (!cave_floor_bold_los(ty, tx))
+				if (!los_tile_ok(y1, x1, y2, x2, ty, tx))
 					return (FALSE);
 				qx -= f1;
 				ty += sy;
@@ -309,8 +337,8 @@ bool los(int y1, int x1, int y2, int x2)
 
 bool is_safe_teleport_dest(int y, int x)
 {
-	if (cave_feat[y][x] == FEAT_OIL_BURNING ||
-	    cave_feat[y][x] == FEAT_ACID ||
+	if (cave_feat[y][x] == FEAT_ACID ||
+	    cave_feat[y][x] == FEAT_FLOW_ACID ||
 	    cave_feat[y][x] == FEAT_DEEP_LAVA ||
 	    cave_feat[y][x] == FEAT_SHAL_LAVA ||
 	    cave_feat[y][x] == FEAT_DEEP_WATER)
@@ -2461,6 +2489,10 @@ static bool update_view_aux(int y, int x, int y1, int x1, int y2, int x2)
 		int py = p_ptr->py;
 		int px = p_ptr->px;
 		if (elev_blocks_sight(py, px, y, x)) return TRUE;
+
+		/* A ridge/hump between the player and this grid blocks vision */
+		if (elev_ridge_between(py, px, y, x, y1, x1)) return TRUE;
+		if (elev_ridge_between(py, px, y, x, y2, x2)) return TRUE;
 	}
 
 	/* Check for walls */
@@ -3130,8 +3162,12 @@ static void update_flow_aux(int y, int x, int n)
 	if (cave_when[y][x] == flow_n)
 		return;
 
-	/* Ignore "walls" and "rubble" */
-	if (cave_feat[y][x] >= FEAT_RUBBLE)
+	/* Ignore "walls" and "rubble" -- but NOT the walkable Kamband terrain
+	 * features (elevation features 160-180 and floor-like wilderness terrain),
+	 * which cave_floor_bold() treats as floor.  Without this the flow field
+	 * never propagates into pits/cliffs/access points, so pets (and other
+	 * ground monsters) have no pathfinding data to climb out of depressions. */
+	if (cave_feat[y][x] >= FEAT_RUBBLE && !cave_floor_bold(y, x))
 		return;
 
 	/* Save the time-stamp */
@@ -3487,8 +3523,12 @@ void cave_set_feat(int y, int x, int feat)
 	/* Auto-detect per-level activity flags */
 	if (feat >= FEAT_BOULDER_N && feat <= FEAT_BOULDER_W)
 		level_has_boulders = TRUE;
-	if (feat == FEAT_OIL_BURNING)
+	if (feat_is_burning_oil(feat))
 		level_has_oil = TRUE;
+	if (feat_is_pool_with_timer(feat))
+		level_has_pools = TRUE;
+	if (feat_is_elemental_hazard(feat))
+		level_has_hazards = TRUE;
 
 	/* Notice */
 	note_spot(y, x);
@@ -3630,6 +3670,10 @@ bool projectable(int y1, int x1, int y2, int x2)
 		if (dist && elev_blocks_sight(y1, x1, y, x))
 			break;
 
+		/* NEW: Never pass over an elevation ridge higher than both ends */
+		if (dist && elev_ridge_between(y1, x1, y2, x2, y, x))
+			break;
+
 		/* Check for arrival at "final target" */
 		if ((x == x2) && (y == y2))
 			return (TRUE);
@@ -3668,6 +3712,10 @@ bool target_clear(monster_type * m_ptr, int y2, int x2)
 		/* NEW: Never pass through elevation obstructions (Hills/Cliffs) */
 		/* Ensures pets don't try to fire through solid terrain */
 		if (dist && elev_blocks_sight(y1, x1, y, x))
+			break;
+
+		/* NEW: Never pass over an elevation ridge higher than both ends */
+		if (dist && elev_ridge_between(y1, x1, y2, x2, y, x))
 			break;
 
 		/* Monster in the way */
@@ -4012,6 +4060,40 @@ int elev_movement_cost(int sy, int sx, int dy, int dx)
 /*
  * Check if movement is allowed (cliffs block from below)
  */
+/*
+ * Is this feature an elevation access point?
+ *
+ * Access points are bidirectional: if a tile lets you climb up, you can
+ * also descend via it (and vice versa) -- there are no one-way access
+ * points between elevations.  Includes the '<'/'>' stair tiles, which the
+ * player naturally treats as stairs and expects to work both ways.
+ */
+bool is_elevation_access(int feat)
+{
+    switch (feat)
+    {
+        case FEAT_RAMP:
+        case FEAT_STAIRS:
+        case FEAT_LADDER:
+        case FEAT_ROPE:
+        case FEAT_CLIMBABLE:
+        case FEAT_JUMP_POINT:
+        case FEAT_ESCAPE_PIT:
+        case FEAT_SLOPE:
+        case FEAT_LESS:    /* '<' stairs */
+        case FEAT_MORE:    /* '>' stairs */
+        /* Down-variants of the access features */
+        case 161:          /* slope down */
+        case 171:          /* ramp down */
+        case 173:          /* stone stairs down */
+        case 175:          /* wooden ladder down */
+        case 179:          /* rope down */
+            return TRUE;
+        default:
+            return FALSE;
+    }
+}
+
 bool elev_allows_move(int sy, int sx, int dy, int dx, bool flying)
 {
     int src_elev = get_elevation(sy, sx);
@@ -4025,23 +4107,9 @@ bool elev_allows_move(int sy, int sx, int dy, int dx, bool flying)
     if (dst_elev < src_elev) {
         /* Check for dangerous drop */
         if (src_elev - dst_elev >= 2 || cave_feat[dy][dx] == FEAT_CLIFF_DOWN || cave_feat[sy][sx] == FEAT_CLIFF_DOWN) {
-            int src_feat = cave_feat[sy][sx];
-
-            /* Need stairs, ramp, or ladder (Bi-directional check) */
-            if (feat == FEAT_RAMP ||
-                feat == FEAT_STAIRS ||
-                feat == FEAT_LADDER ||
-                feat == FEAT_ROPE ||
-                feat == FEAT_JUMP_POINT || feat == FEAT_ESCAPE_PIT ||
-                feat == FEAT_CLIFF_DOWN || feat == FEAT_SLOPE ||
-                src_feat == FEAT_RAMP ||
-                src_feat == FEAT_STAIRS ||
-                src_feat == FEAT_LADDER ||
-                src_feat == FEAT_ROPE ||
-                src_feat == FEAT_ESCAPE_PIT ||
-                src_feat == FEAT_CLIFF_DOWN || src_feat == FEAT_SLOPE) {
+            /* Any access feature on either side makes the descent safe */
+            if (is_elevation_access(feat) || is_elevation_access(cave_feat[sy][sx]))
                 return TRUE;
-            }
             /* Can jump if not too far and destination is safe */
             if (feat == FEAT_FLOOR || feat == FEAT_GRASS ||
                 feat == FEAT_SHAL_WATER || feat == FEAT_MUD ||
@@ -4053,48 +4121,27 @@ bool elev_allows_move(int sy, int sx, int dy, int dx, bool flying)
         return TRUE; /* Small step down */
     }
 
-    /* Going up - need assistance or climbable surface */
+    /* Going up - need assistance or access feature */
     int diff = dst_elev - src_elev;
 
     if (diff >= 2 || (src_elev == ELEV_LOW && dst_elev == ELEV_GROUND)) {
-        int src_feat = cave_feat[sy][sx];
-
-        /* Steep climb - need stairs/ramp/ladder (Bi-directional check) */
-        if (feat == FEAT_RAMP ||
-            feat == FEAT_STAIRS ||
-            feat == FEAT_LADDER ||
-            feat == FEAT_ROPE ||
-            feat == FEAT_CLIMBABLE ||
-            feat == FEAT_ESCAPE_PIT ||
-            src_feat == FEAT_LADDER ||
-            src_feat == FEAT_ROPE ||
-            src_feat == FEAT_STAIRS ||
-            src_feat == FEAT_RAMP ||
-            src_feat == FEAT_ESCAPE_PIT) {
+        /* Steep climb - any access feature on either side works */
+        if (is_elevation_access(feat) || is_elevation_access(cave_feat[sy][sx]))
             return TRUE;
-        }
 
         /* Levitation allows ignoring cliffs */
-		if (flying) return TRUE;
+        if (flying) return TRUE;
 
         return FALSE;
     }
 
-    /* Small elevation change (e.g. ground → hill):
-     * Non-fliers still need a climbing feature to reach elevated terrain.
+    /* Small elevation change (e.g. ground -> hill):
+     * Non-fliers still need an access feature to reach elevated terrain.
      * This blocks ground-level monsters from stepping onto hill/high/cliff
-     * tiles — they are elevated landforms, not gentle slopes. */
+     * tiles -- they are elevated landforms, not gentle slopes. */
     {
-        int src_feat = cave_feat[sy][sx];
-        bool has_access =
-            (feat == FEAT_RAMP || feat == FEAT_STAIRS ||
-             feat == FEAT_LADDER || feat == FEAT_ROPE ||
-             feat == FEAT_CLIMBABLE || feat == FEAT_ESCAPE_PIT ||
-             src_feat == FEAT_LADDER || src_feat == FEAT_ROPE ||
-             src_feat == FEAT_STAIRS || src_feat == FEAT_RAMP ||
-             src_feat == FEAT_ESCAPE_PIT);
-
-        if (has_access) return TRUE;
+        if (is_elevation_access(feat) || is_elevation_access(cave_feat[sy][sx]))
+            return TRUE;
         if (flying) return TRUE;
 
         return FALSE;
@@ -4165,12 +4212,23 @@ byte elev_color(int y, int x, byte base_color)
     int feat = cave_feat[y][x];
 
     switch (feat) {
+        case FEAT_HILL_TOP:
+        case FEAT_ROCKY_HILL:
+            return TERM_GREEN; /* Hills are always green */
+        case FEAT_PIT:
+            return TERM_L_BLUE; /* Pits are always blue */
         case FEAT_RAMP:         return TERM_YELLOW;
         case FEAT_LADDER:       return TERM_UMBER;
         case FEAT_CLIMBABLE:    return TERM_L_UMBER;
         case FEAT_JUMP_POINT:   return TERM_ORANGE;
         case FEAT_ROPE:         return TERM_L_UMBER;
         case FEAT_ESCAPE_PIT:   return TERM_GREEN;
+        case FEAT_OIL_PIT:
+        case FEAT_OIL_HILL:
+            return TERM_YELLOW;
+        case FEAT_OIL_BURNING_PIT:
+        case FEAT_OIL_BURNING_HILL:
+            return TERM_RED;
     }
 
     switch (elev) {
@@ -4197,8 +4255,13 @@ char elev_symbol(int y, int x, char base_sym)
         case FEAT_SLOPE:        return '/';
         case FEAT_CLIFF_UP:     return '|';
         case FEAT_CLIFF_DOWN:   return '^';
-        case FEAT_HILL_TOP:     return '*';
-        case FEAT_PIT:          return '~';
+        case FEAT_OIL_PIT:
+        case FEAT_OIL_BURNING_PIT:
+        case FEAT_PIT:          return '^'; /* Pits are always '^' (blue unless oiled) */
+        case FEAT_OIL_HILL:
+        case FEAT_OIL_BURNING_HILL:
+        case FEAT_HILL_TOP:
+        case FEAT_ROCKY_HILL:   return '|'; /* Hills are always '|' (green unless oiled) */
         case FEAT_LEDGE:        return '=';
         case FEAT_RAMP:         return '/';
         case FEAT_LADDER:       return '=';
@@ -4207,6 +4270,19 @@ char elev_symbol(int y, int x, char base_sym)
         case FEAT_ROPE:         return '|';
         case FEAT_ESCAPE_PIT:   return '+';
         default:
+           /* Plain floor tiles can still sit on elevated terrain -- tunnels
+            * and rooms carve FEAT_FLOOR across hills/pits without changing
+            * the underlying elevation.  Keep the elevation visible so hills
+            * stay green '|' (and pit floors blue '^') instead of looking
+            * like flat floor '.'. */
+           if (feat == FEAT_FLOOR || feat == FEAT_INVIS)
+           {
+               int el = get_elevation(y, x);
+               if (el == ELEV_HIGH || el == ELEV_HILL)
+                   return '|';
+               if (el == ELEV_LOW)
+                   return '^';
+           }
            return base_sym;
     }
 }
@@ -4238,6 +4314,36 @@ int get_movement_cost(int y, int x)
     int elev_cost = elev_movement_cost(p_ptr->py, p_ptr->px, y, x);
 
     return (base_cost * elev_cost) / 100;
+}
+
+
+/*
+ * Determine if a grid is "safe ground" for placing a monster.
+ *
+ * Monsters should only be spawned on terrain that does not damage or
+ * immobilize them -- otherwise they die in acid/lava on the first turn
+ * ("X dissolves in the acid!") or get stuck slipping in oil/ice/water.
+ * Safe terrain is empty floor-like ground without elemental hazards,
+ * oil, ice, deep water, pools, magma seams or shafts.
+ */
+bool cave_monster_safe_bold(int y, int x)
+{
+	int feat = cave_feat[y][x];
+
+	/* Must be empty floor (no objects, no monsters) */
+	if (!cave_naked_bold(y, x))
+		return (FALSE);
+
+	/* Reject terrain that damages or immobilizes monsters */
+	if (feat_is_elemental_hazard(feat)) return (FALSE);  /* acid, lava */
+	if (feat_is_any_oil(feat)) return (FALSE);           /* oil variants */
+	if (feat == FEAT_ICE) return (FALSE);
+	if (feat == FEAT_DEEP_WATER || feat == FEAT_SHAL_WATER) return (FALSE);
+	if (feat_is_pool_with_timer(feat)) return (FALSE);   /* poison/mutation pools */
+	if (feat == FEAT_MAGMA || feat == FEAT_MAGMA_H || feat == FEAT_MAGMA_K) return (FALSE);
+	if (feat == FEAT_SHAFT) return (FALSE);
+
+	return (TRUE);
 }
 
 
@@ -4305,4 +4411,124 @@ bool random_floor_location(int *y, int *x)
 	*y = (int)floor_tile_y[idx];
 	*x = (int)floor_tile_x[idx];
 	return (TRUE);
+}
+
+
+/*
+ * Oil-terrain helpers.
+ */
+
+/* Return the burning counterpart of an oil tile, or -1 if not oil. */
+int feat_oil_to_burning(int feat)
+{
+	switch (feat) {
+		case FEAT_OIL:        return FEAT_OIL_BURNING;
+		case FEAT_OIL_PIT:    return FEAT_OIL_BURNING_PIT;
+		case FEAT_OIL_HILL:   return FEAT_OIL_BURNING_HILL;
+	}
+	return -1;
+}
+
+/* Return the base terrain a burning-oil tile reverts to after the fire dies. */
+int feat_burning_to_base(int feat)
+{
+	switch (feat) {
+		case FEAT_OIL_BURNING:        return FEAT_FLOOR;
+		case FEAT_OIL_BURNING_PIT:    return FEAT_PIT;
+		case FEAT_OIL_BURNING_HILL:   return FEAT_HILL_TOP;
+	}
+	return -1;
+}
+
+/* Return the non-burning oil counterpart of a burning oil tile, or -1. */
+int feat_burning_to_oil(int feat)
+{
+	switch (feat) {
+		case FEAT_OIL_BURNING:        return FEAT_OIL;
+		case FEAT_OIL_BURNING_PIT:    return FEAT_OIL_PIT;
+		case FEAT_OIL_BURNING_HILL:   return FEAT_OIL_HILL;
+	}
+	return -1;
+}
+
+/* Ignite an oil tile at (y,x) if it is any oil variant. */
+void ignite_oil_tile(int y, int x)
+{
+	int new_feat = feat_oil_to_burning(cave_feat[y][x]);
+	if (new_feat >= 0) {
+		cave_set_feat(y, x, new_feat);
+		cave[y][x].fuel = 10 + rand_int(11);
+	}
+}
+
+/* Create a 3x3 oil slick from a broken flask at (y,x). */
+void create_oil_slick(int y, int x)
+{
+	int cy, cx;
+	int centre_feat = cave_feat[y][x];
+	bool centre_is_pit  = (centre_feat == FEAT_PIT);
+	bool centre_is_hill = (centre_feat == FEAT_HILL_TOP);
+
+	for (cy = y - 1; cy <= y + 1; cy++) {
+		for (cx = x - 1; cx <= x + 1; cx++) {
+			if (!in_bounds(cy, cx)) continue;
+
+			int feat = cave_feat[cy][cx];
+
+			if (centre_is_pit) {
+				if (feat == FEAT_PIT) cave_set_feat(cy, cx, FEAT_OIL_PIT);
+			}
+			else if (centre_is_hill) {
+				if (feat == FEAT_HILL_TOP) cave_set_feat(cy, cx, FEAT_OIL_HILL);
+			}
+			else {
+				/* Plain floor tiles only. */
+				if (feat == FEAT_FLOOR || feat == FEAT_GRASS ||
+				    feat == FEAT_MUD || feat == FEAT_SWAMP) {
+					cave_set_feat(cy, cx, FEAT_OIL);
+				}
+			}
+		}
+	}
+}
+
+/* Create a 3x3 potion splash at (y,x) using the given terrain feat.
+ * The fuel field stores the remaining duration in turns.
+ * Pit/hill-aware: if the centre tile is a pit or hill, only same-type
+ * adjacent tiles are affected. */
+void create_potion_splash(int y, int x, int feat, int duration)
+{
+	int cy, cx;
+	int centre_feat = cave_feat[y][x];
+	bool centre_is_pit  = (centre_feat == FEAT_PIT);
+	bool centre_is_hill = (centre_feat == FEAT_HILL_TOP);
+
+	for (cy = y - 1; cy <= y + 1; cy++) {
+		for (cx = x - 1; cx <= x + 1; cx++) {
+			if (!in_bounds(cy, cx)) continue;
+
+			int tile = cave_feat[cy][cx];
+
+			if (centre_is_pit) {
+				if (tile == FEAT_PIT) {
+					cave_set_feat(cy, cx, feat);
+					cave[cy][cx].fuel = (u16b)duration;
+				}
+			}
+			else if (centre_is_hill) {
+				if (tile == FEAT_HILL_TOP) {
+					cave_set_feat(cy, cx, feat);
+					cave[cy][cx].fuel = (u16b)duration;
+				}
+			}
+			else {
+				/* Plain floor / grass / mud / swamp tiles only. */
+				if (tile == FEAT_FLOOR || tile == FEAT_GRASS ||
+				    tile == FEAT_MUD || tile == FEAT_SWAMP) {
+					cave_set_feat(cy, cx, feat);
+					cave[cy][cx].fuel = (u16b)duration;
+				}
+			}
+		}
+	}
 }

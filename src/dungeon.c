@@ -559,16 +559,125 @@ static void process_crushing_room(void)
 }
 
 /*
+ * Move a single rolling boulder one tile along its path.
+ *
+ * Returns TRUE if the boulder is still rolling (and (*yp,*xp) has
+ * been updated to its new location), FALSE if it came to rest --
+ * resting as a destructible boulder on the tile adjacent to
+ * whatever blocked it.
+ */
+static bool boulder_step(int *yp, int *xp)
+{
+	int y = *yp, x = *xp;
+	int feat = cave_feat[y][x];
+	int dy = 0, dx = 0;
+	int ny, nx;
+	int pny, pnx;
+	char m_name[80];
+
+	if (feat == FEAT_BOULDER_N) dy = -1;
+	else if (feat == FEAT_BOULDER_S) dy = 1;
+	else if (feat == FEAT_BOULDER_E) dx = 1;
+	else if (feat == FEAT_BOULDER_W) dx = -1;
+
+	ny = y + dy;
+	nx = x + dx;
+
+	if (!in_bounds(ny, nx))
+	{
+		/* Rolled off the edge of the map: come to rest */
+		create_cover_at(y, x, COVER_MEDIUM, COVER_DURABILITY_BOULDER, FEAT_BOULDER);
+		return FALSE;
+	}
+
+	/* Collision with Player */
+	if (ny == p_ptr->py && nx == p_ptr->px)
+	{
+		mprint(MSG_DEADLY, "The boulder slams into you!");
+		take_hit(damroll(10, 10), "a rolling boulder");
+
+		/* Push player */
+		pny = ny + dy;
+		pnx = nx + dx;
+
+		if (in_bounds(pny, pnx) && cave_floor_bold(pny, pnx) && cave_m_idx[pny][pnx] == 0)
+		{
+			mprint(MSG_URGENT, "You are pushed back!");
+			monster_swap(ny, nx, pny, pnx);
+		}
+		else
+		{
+			mprint(MSG_DEADLY, "You are crushed against the wall!");
+			take_hit(damroll(20, 10), "a rolling boulder");
+			create_cover_at(y, x, COVER_MEDIUM, COVER_DURABILITY_BOULDER, FEAT_BOULDER);
+			return FALSE;
+		}
+	}
+
+	/* Collision with Monster */
+	if (cave_m_idx[ny][nx] > 0)
+	{
+		int m_idx = cave_m_idx[ny][nx];
+		monster_type *m_ptr = &m_list[m_idx];
+		monster_race *r_ptr = &r_info[m_ptr->r_idx];
+
+		/* Wall-walkers are unaffected -- the boulder rolls through them */
+		if (r_ptr->flags2 & RF2_PASS_WALL)
+		{
+			if (player_can_see_bold(ny, nx))
+			{
+				monster_desc(m_name, m_ptr, 0);
+				msg_format("The boulder rumbles through %s!", m_name);
+			}
+		}
+		else
+		{
+			bool fear = FALSE;
+			monster_desc(m_name, m_ptr, 0);
+			msg_format("%^s is flattened.", m_name);
+			mon_take_hit(m_idx, 50000, &fear, " is flattened.", FALSE, FALSE);
+
+			if (cave_m_idx[ny][nx] > 0)
+			{
+				/* Survivor (e.g. an enraged Ancient) blocks the boulder */
+				create_cover_at(y, x, COVER_MEDIUM, COVER_DURABILITY_BOULDER, FEAT_BOULDER);
+				if (player_can_see_bold(y, x))
+					msg_print("The boulder crashes to a halt!");
+				return FALSE;
+			}
+		}
+	}
+
+	/* Collision with Wall/Obstacle */
+	if (!cave_floor_bold(ny, nx))
+	{
+		create_cover_at(y, x, COVER_MEDIUM, COVER_DURABILITY_BOULDER, FEAT_BOULDER);
+		if (player_can_see_bold(y, x))
+			msg_print("The boulder slams to a halt!");
+		return FALSE;
+	}
+
+	/* Move Boulder */
+	cave_info[y][x] &= ~CAVE_TEMP; /* vacated tile is clean floor again */
+	cave_set_feat(y, x, FEAT_FLOOR);
+	cave_set_feat(ny, nx, feat);
+	cave_info[ny][nx] |= CAVE_TEMP;
+	note_spot(y, x);
+	note_spot(ny, nx);
+	lite_spot(y, x);
+	lite_spot(ny, nx);
+
+	*yp = ny;
+	*xp = nx;
+	return TRUE;
+}
+
+/*
  * Process Rolling Boulders
  */
 static void process_boulders(void)
 {
 	int y, x;
-	int dy = 0, dx = 0;
-	int ny, nx;
-	int pny, pnx;
-	int feat;
-	char m_name[80];
 
 	/* Skip the full-grid sweep if no boulders exist on this level */
 	if (!level_has_boulders) return;
@@ -584,76 +693,17 @@ static void process_boulders(void)
 
 	for (y = 0; y < DUNGEON_HGT; y++) {
 		for (x = 0; x < DUNGEON_WID; x++) {
-			feat = cave_feat[y][x];
-			if (feat >= FEAT_BOULDER_N && feat <= FEAT_BOULDER_W) {
+			if (cave_feat[y][x] >= FEAT_BOULDER_N && cave_feat[y][x] <= FEAT_BOULDER_W) {
 				if (!(cave_info[y][x] & CAVE_TEMP)) {
-					dy = 0; dx = 0;
+					int cy = y, cx = x;
+					int step;
 
-					if (feat == FEAT_BOULDER_N) dy = -1;
-					else if (feat == FEAT_BOULDER_S) dy = 1;
-					else if (feat == FEAT_BOULDER_E) dx = 1;
-					else if (feat == FEAT_BOULDER_W) dx = -1;
-
-					ny = y + dy;
-					nx = x + dx;
-
-					if (!in_bounds(ny, nx)) {
-						cave_set_feat(y, x, FEAT_RUBBLE);
-						continue;
+					/* Two tiles per turn -- hard to outrun, but
+					 * escapable with speed or a corner */
+					for (step = 0; step < 2; step++)
+					{
+						if (!boulder_step(&cy, &cx)) break;
 					}
-
-					/* Collision with Player */
-					if (ny == p_ptr->py && nx == p_ptr->px) {
-						mprint(MSG_DEADLY, "The boulder slams into you!");
-						take_hit(damroll(10, 10), "a rolling boulder");
-
-						/* Push player */
-						pny = ny + dy;
-						pnx = nx + dx;
-
-						if (in_bounds(pny, pnx) && cave_floor_bold(pny, pnx) && cave_m_idx[pny][pnx] == 0) {
-							mprint(MSG_URGENT, "You are pushed back!");
-							monster_swap(ny, nx, pny, pnx);
-						} else {
-							mprint(MSG_DEADLY, "You are crushed against the wall!");
-							take_hit(damroll(20, 10), "a rolling boulder");
-							cave_set_feat(y, x, FEAT_RUBBLE);
-							continue;
-						}
-					}
-
-					/* Collision with Monster */
-					if (cave_m_idx[ny][nx] > 0) {
-						int m_idx = cave_m_idx[ny][nx];
-						bool fear = FALSE;
-						monster_desc(m_name, &m_list[m_idx], 0);
-						msg_format("%^s is flattened.", m_name);
-						mon_take_hit(m_idx, 500, &fear, " is flattened.", FALSE, FALSE);
-
-						if (cave_m_idx[ny][nx] > 0) {
-							cave_set_feat(y, x, FEAT_RUBBLE);
-							if (player_can_see_bold(y, x))
-								msg_print("The boulder crashes into the monster and shatters!");
-							continue;
-						}
-					}
-
-					/* Collision with Wall/Obstacle */
-					if (!cave_floor_bold(ny, nx)) {
-						cave_set_feat(y, x, FEAT_RUBBLE);
-						if (player_can_see_bold(y, x))
-							msg_print("The boulder shatters against the wall!");
-						continue;
-					}
-
-					/* Move Boulder */
-					cave_set_feat(y, x, FEAT_FLOOR);
-					cave_set_feat(ny, nx, feat);
-					cave_info[ny][nx] |= CAVE_TEMP;
-					note_spot(y, x);
-					note_spot(ny, nx);
-					lite_spot(y, x);
-					lite_spot(ny, nx);
 				}
 			}
 		}
@@ -788,13 +838,14 @@ static void process_environment(void)
 	int ddy_burning[8] = {1, -1, 0, 0, 1, 1, -1, -1};
 	int ddx_burning[8] = {0, 0, 1, -1, 1, -1, 1, -1};
 
-	/* Skip the full-grid sweep if no burning oil exists on this level */
-	if (!level_has_oil) return;
+	/* Skip the full-grid sweep if no burning oil, timed pools, or elemental
+	 * hazards (acid/lava streams) exist on this level */
+	if (!level_has_oil && !level_has_pools && !level_has_hazards) return;
 
 	/* Pass 1: Clear CAVE_TEMP for burning oil */
 	for (y = 0; y < DUNGEON_HGT; y++) {
 		for (x = 0; x < DUNGEON_WID; x++) {
-			if (cave_feat[y][x] == FEAT_OIL_BURNING) {
+			if (feat_is_burning_oil(cave_feat[y][x])) {
 				cave_info[y][x] &= ~CAVE_TEMP;
 			}
 		}
@@ -807,31 +858,50 @@ static void process_environment(void)
 			int m_idx = cave_m_idx[y][x];
 
 			/* Burning Oil Logic */
-			if (feat == FEAT_OIL_BURNING) {
+			if (feat_is_burning_oil(feat)) {
 				if (!(cave_info[y][x] & CAVE_TEMP)) {
+					int oil_form;
+
 					/* Decay */
 					if (cave[y][x].fuel > 0) cave[y][x].fuel--;
 
-					/* Spread */
+					/* Spread to matching oil variant */
 					if (cave[y][x].fuel > 5) {
-						for (i = 0; i < 8; i++) {
-							int ny = y + ddy_burning[i];
-							int nx = x + ddx_burning[i];
-							if (in_bounds(ny, nx) && cave_feat[ny][nx] == FEAT_OIL) {
-								cave_set_feat(ny, nx, FEAT_OIL_BURNING);
-								cave[ny][nx].fuel = cave[y][x].fuel - 1;
-								cave_info[ny][nx] |= CAVE_TEMP; /* Mark as new */
-								note_spot(ny, nx);
-								lite_spot(ny, nx);
+						oil_form = feat_burning_to_oil(feat);
+						if (oil_form >= 0) {
+							for (i = 0; i < 8; i++) {
+								int ny = y + ddy_burning[i];
+								int nx = x + ddx_burning[i];
+								if (in_bounds(ny, nx) && cave_feat[ny][nx] == oil_form) {
+									cave_set_feat(ny, nx, feat);
+									cave[ny][nx].fuel = cave[y][x].fuel - 1;
+									cave_info[ny][nx] |= CAVE_TEMP; /* Mark as new */
+									note_spot(ny, nx);
+									lite_spot(ny, nx);
+								}
 							}
 						}
 					} else if (cave[y][x].fuel == 0) {
-						/* Extinguish */
-						cave_set_feat(y, x, FEAT_FLOOR);
-						note_spot(y, x);
-						lite_spot(y, x);
-						feat = FEAT_FLOOR; /* Update local var */
+						/* Extinguish back to the base terrain */
+						oil_form = feat_burning_to_base(feat);
+						if (oil_form >= 0) {
+							cave_set_feat(y, x, oil_form);
+							note_spot(y, x);
+							lite_spot(y, x);
+							feat = oil_form; /* Update local var */
+						}
 					}
+				}
+			}
+
+			/* Potion Pool Timer Decay */
+			if (feat_is_pool_with_timer(feat)) {
+				if (cave[y][x].fuel > 0) cave[y][x].fuel--;
+				if (cave[y][x].fuel == 0) {
+					cave_set_feat(y, x, FEAT_FLOOR);
+					note_spot(y, x);
+					lite_spot(y, x);
+					feat = FEAT_FLOOR;
 				}
 			}
 
@@ -839,42 +909,58 @@ static void process_environment(void)
 			if (m_idx != 0) {
 				if (m_idx < 0) { /* Player */
 					if (!p_ptr->flying) {
-						if (feat == FEAT_ACID && !p_ptr->immune_acid) {
-							int dam = damroll(2, 2) + p_ptr->depth / 5;
+						if ((feat == FEAT_ACID || feat == FEAT_FLOW_ACID) && !p_ptr->immune_acid) {
+							int dam = damroll(3, 4) + p_ptr->depth / 3;
 							acid_dam(dam, "a pool of acid");
 						}
-						else if (feat == FEAT_OIL) {
+						else if (feat == FEAT_SHAL_LAVA && !p_ptr->immune_fire) {
+							int dam = damroll(4, 4) + p_ptr->depth / 3;
+							fire_dam(dam, "shallow lava");
+						}
+						else if (feat_is_oil(feat)) {
 							if (randint(2) == 1) {
 								mprint(MSG_WARNING, "You slip on the oil.");
 								set_stun(p_ptr->stun + rand_range(1, 10));
 							}
 						}
-						else if (feat == FEAT_OIL_BURNING && !p_ptr->immune_fire) {
+						else if (feat_is_burning_oil(feat) && !p_ptr->immune_fire) {
 							int dam = damroll(2, 2) + p_ptr->depth / 5;
 							fire_dam(dam, "burning oil");
+						}
+						else if (feat == FEAT_POISON_POOL && !(p_ptr->resist_pois || p_ptr->oppose_pois)) {
+							msg_print("You breathe in the poison vapors!");
+							set_poisoned(p_ptr->poisoned + damroll(1, 3) + p_ptr->depth / 10);
+						}
+						else if (feat == FEAT_HEALING_MIST) {
+							if (hp_player(damroll(1, 4) + p_ptr->depth / 10))
+								msg_print("The healing mist rejuvenates you.");
+							cave[y][x].fuel = 0;
+						}
+						else if (feat == FEAT_MUTATION_CLOUD) {
+							msg_print("The mutation cloud swirls around you!");
+							generate_mutation(FALSE);
+							cave[y][x].fuel = 0;
 						}
 					}
 				} else { /* Monster */
 					monster_type *m_ptr = &m_list[m_idx];
 					monster_race *r_ptr = &r_info[m_ptr->r_idx];
-					bool fly = (r_ptr->flags2 & RF2_FLY) ? TRUE : FALSE;
+					bool fly = monster_can_fly(m_ptr);
 
                     /* Check Environmental Integrity */
                     check_monster_environment(m_idx, y, x);
 
 					if (!fly) {
-						if (feat == FEAT_ACID && !(r_ptr->flags3 & RF3_IM_ACID)) {
-							bool fear = FALSE;
-							int dam = damroll(2, 2) + p_ptr->depth / 5;
-							mon_take_hit(m_idx, dam, &fear, " melts.", FALSE, FALSE);
-						}
-						else if (feat == FEAT_OIL) {
-							/* Monsters slip on oil like the player does */
+						if (feat_is_oil(feat)) {
+							/* Monsters slip on oil like the player does -- a light
+							 * stumble, never an accumulating stun that traps them
+							 * in the patch. */
 							if (rand_int(2) == 1) {
-								m_ptr->stunned += rand_range(1, 10);
+								m_ptr->stunned += rand_range(1, 3);
+								if (m_ptr->stunned > 25) m_ptr->stunned = 25;
 							}
 						}
-						else if (feat == FEAT_OIL_BURNING) {
+						else if (feat_is_burning_oil(feat)) {
 							bool fear = FALSE;
 							int dam = damroll(2, 2) + p_ptr->depth / 5;
 							cptr note = " burns.";
@@ -903,6 +989,21 @@ static void process_environment(void)
 							m_ptr->mflag |= MFLAG_ON_FIRE;
 
 							mon_take_hit(m_idx, dam, &fear, note, FALSE, FALSE);
+						}
+						else if (feat == FEAT_POISON_POOL && !(r_ptr->flags3 & RF3_IM_POIS)) {
+							bool fear2 = FALSE;
+							int pdam = damroll(1, 3) + p_ptr->depth / 10;
+							mon_take_hit(m_idx, pdam, &fear2, " is poisoned.", FALSE, FALSE);
+						}
+						else if (feat == FEAT_HEALING_MIST) {
+							if (m_ptr->hp < m_ptr->maxhp) {
+								m_ptr->hp += damroll(1, 4) + p_ptr->depth / 10;
+								if (m_ptr->hp > m_ptr->maxhp) m_ptr->hp = m_ptr->maxhp;
+							}
+							cave[y][x].fuel = 0;
+						}
+						else if (feat == FEAT_MUTATION_CLOUD) {
+							cave[y][x].fuel = 0;
 						}
 					}
 				}
@@ -938,12 +1039,26 @@ static void process_active_terrain(void) {
 
             /* SHIFTING MAZE BEHAVIOR */
             if (feat == FEAT_WALL_EXTRA) {
+                /* Never move walls that belong to a vault -- moving a vault
+                 * boundary away would open the room and release its
+                 * (possibly out-of-depth) guardians. */
+                if (cave_info[y][x] & CAVE_ICKY) continue;
+
+                /* The maze must stay a maze: the wall may only swap with a
+                 * floor tile inside its own 2x2-block sector, so the walls
+                 * shuffle around within the maze instead of drifting across
+                 * the whole level. */
+                int sy = y / (2 * BLOCK_HGT);
+                int sx = x / (2 * BLOCK_WID);
+
                 int dir = ddd[rand_int(8)];
                 int ny = y + ddy[dir];
                 int nx = x + ddx[dir];
 
                 /* Swap with adjacent floor only, not occupied by a monster or player */
                 if (in_bounds(ny, nx)
+                    && (ny / (2 * BLOCK_HGT)) == sy
+                    && (nx / (2 * BLOCK_WID)) == sx
                     && cave_feat[ny][nx] == FEAT_FLOOR
                     && cave_m_idx[ny][nx] == 0
                     && !(ny == p_ptr->py && nx == p_ptr->px)) {
@@ -1410,7 +1525,7 @@ static void process_world(void)
 	}
 
 	/* Take damage from burning oil */
-	if (cave_feat[p_ptr->py][p_ptr->px] == FEAT_OIL_BURNING && !p_ptr->flying &&
+	if (feat_is_burning_oil(cave_feat[p_ptr->py][p_ptr->px]) && !p_ptr->flying &&
 		!p_ptr->immune_fire)
 	{
 		int dam = damroll(2, 2) + p_ptr->depth / 5;
@@ -3747,17 +3862,31 @@ void play_game(bool new_game)
 	/* Init RNG */
 	if (Rand_quick)
 	{
-		u32b seed;
+		u32b seed = 0;
+		FILE *f = fopen("/dev/urandom", "rb");
 
-		/* Basic seed */
-		seed = (time(NULL));
+		/* Prefer true entropy: launching twice in the same second (or
+		 * reseeding from a predictable clock) must not produce identical
+		 * characters/spells.  This matches the mutation-seed hack in
+		 * birth.c get_extra(). */
+		if (f)
+		{
+			if (fread(&seed, sizeof(seed), 1, f) != 1)
+				seed = 0;
+			fclose(f);
+		}
 
+		/* Fallback: time (+ pid on SET_UID machines) */
+		if (seed == 0)
+		{
+			seed = (time(NULL));
 #ifdef SET_UID
 
-		/* Mutate the seed on Unix machines */
-		seed = ((seed >> 3) * (getpid() << 1));
+			/* Mutate the seed on Unix machines */
+			seed = ((seed >> 3) * (getpid() << 1));
 
 #endif
+		}
 
 		/* Use the complex RNG */
 		Rand_quick = FALSE;

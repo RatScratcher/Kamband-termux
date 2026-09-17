@@ -329,6 +329,24 @@ void do_cmd_wield(void)
 	/* Take a turn */
 	p_ptr->energy_use = 100;
 
+	/* Handle stacked items: split off one if wielding from a stack */
+	if (o_ptr->number > 1)
+	{
+		object_type *i_ptr = object_unabsorb(o_ptr, 1);
+		if (i_ptr)
+		{
+			/* Remaining stack stays in inventory, single item goes to equipment */
+			o_ptr = i_ptr;
+		}
+	}
+
+	/* Put old equipment back in inventory */
+	if (equipment[slot])
+	{
+		(void) inven_carry(equipment[slot]);
+		equipment[slot] = NULL;
+	}
+
 	equipment[slot] = o_ptr;
 
 	/* Where is the item now */
@@ -405,6 +423,8 @@ void do_cmd_takeoff(void)
 			equipment[i] = NULL;
 		}
 	}
+
+
 
 	p_ptr->redraw |= (PR_SPEED);
 	p_ptr->update |= (PU_BONUS | PU_TORCH | PU_MANA);
@@ -507,6 +527,9 @@ void do_cmd_drop(void)
 		}
 	}
 	drop_near(o_ptr, FALSE, p_ptr->py, p_ptr->px);
+
+	/* Lua event: item dropped */
+	lua_on_item_drop(o_ptr->tval, o_ptr->sval);
 
 }
 

@@ -749,6 +749,11 @@ static void do_cmd_options_aux(int page, cptr info)
 			case '5':
 			{
 				op_ptr->opt[opt[k]] = !op_ptr->opt[opt[k]];
+				if (op_ptr->opt[opt[k]])
+				{
+					if (opt[k] == OPT_monster_few) op_ptr->opt[OPT_monster_lots] = FALSE;
+					if (opt[k] == OPT_monster_lots) op_ptr->opt[OPT_monster_few] = FALSE;
+				}
 				break;
 			}
 
@@ -756,6 +761,8 @@ static void do_cmd_options_aux(int page, cptr info)
 			case '6':
 			{
 				op_ptr->opt[opt[k]] = TRUE;
+				if (opt[k] == OPT_monster_few) op_ptr->opt[OPT_monster_lots] = FALSE;
+				if (opt[k] == OPT_monster_lots) op_ptr->opt[OPT_monster_few] = FALSE;
 				k = (k + 1) % n;
 				break;
 			}

@@ -47,7 +47,14 @@
 
 #define KAM_VERSION_MAJOR 2
 #define KAM_VERSION_MINOR 1
-#define KAM_VERSION_PATCH 10
+#define KAM_VERSION_PATCH 13
+
+/* Biome Types */
+#define BIOME_STONE   0
+#define BIOME_LAVA    1
+#define BIOME_ICE     2
+#define BIOME_SWAMP   3
+#define BIOME_FUNGAL  4
 
 #define has_mutation(i) (p_ptr->mutations[(i)])
 
@@ -106,7 +113,7 @@
  * Monster elevation-aware AI
  * Smart monsters will prefer gaining elevation during movement.
  */
-#define OPT_monster_elevation   48      /* Smart monsters prefer uphill movement */
+#define OPT_monster_elevation   44      /* Smart monsters prefer uphill movement */
 
 /*
  * Monster cornering AI
@@ -120,7 +127,7 @@
  * Monster Coordination System
  * Smart monsters issue commands that nearby monsters can obey.
  */
-#define OPT_monster_coordination   49     /* Enable monster coordination commands */
+#define OPT_monster_coordination   45     /* Enable monster coordination commands */
 
 #define COORD_NONE        0     /* No command pending */
 #define COORD_ATTACK      1     /* Dumb monsters focus on smart monster's target */
@@ -134,7 +141,7 @@
  * Monster Encirclement System
  * Smart monsters spread out to surround the player.
  */
-#define OPT_monster_encirclement   50     /* Enable encirclement behavior */
+#define OPT_monster_encirclement   46     /* Enable encirclement behavior */
 
 #define ENC_NONE          0     /* No encirclement position assigned */
 #define ENC_NORTH         1     /* North of player (py-1, px) */
@@ -149,6 +156,25 @@
 #define ENC_NUM_POSITIONS 8     /* Total number of encirclement positions */
 #define ENC_MIN_Smart     3     /* Minimum smart monsters to trigger encirclement */
 #define ENC_RADIUS        12    /* How far smart monsters can reach player */
+
+/*
+ * Smart Monster AI State Machine
+ */
+#define OPT_monster_smart_ai      47    /* Enable smart monster state machine AI */
+
+/* Smart AI states */
+#define SMART_STATE_WANDER     0    /* No known target, prowling */
+#define SMART_STATE_TRACK      1    /* Following scent/sound/corpse trail */
+#define SMART_STATE_STALK      2    /* Has target location, waiting for opening */
+#define SMART_STATE_ATTACK     3    /* In combat, using spells/melee */
+#define SMART_STATE_RETREAT    4    /* Fleeing / regrouping */
+
+/* Smart AI constants */
+#define SMART_STALK_TIMER     10    /* Turns to stalk before attacking */
+#define SMART_TRACK_TIMEOUT   25    /* Turns to chase a trail before giving up */
+#define SMART_HATE_TIMER      30    /* Turns to hold a grudge (infighting) */
+#define SMART_RETREAT_HP      25    /* HP percent threshold to retreat */
+#define SMART_RETREAT_RADIUS  8     /* How far to retreat */
 
 /*
  * This value is not currently used
@@ -279,7 +305,7 @@
  * Maximum array bounds for entity list arrays
  */
 #define MAX_O_IDX		1024	/* Max size for "o_list[]" */
-#define MAX_M_IDX		2048	/* Max size for "m_list[]" */
+#define MAX_M_IDX		4096	/* Max size for "m_list[]" */
 
 
 /*
@@ -905,6 +931,27 @@
 #define GF_PSIONIC_SPARK    166
 #define GF_TELEPORT_TO_MERCHANT 167
 #define GF_ECHO_PULSE       168
+#define GF_BONE_ARMOR       169 /* Necro: consume corpse for temp AC */
+#define GF_CORPSE_EXPLOSION 170 /* Necro: corpse detonates, AoE damage */
+#define GF_DRAIN_LIFE       171 /* Necro: drain HP from target, heal caster */
+#define GF_LICH_FORM        172 /* Necro: transform into lich temporarily */
+
+/* Deity invocation effects */
+#define GF_INVOKE_SHROUD       173 /* Night/Shadow: darkness + fear */
+#define GF_INVOKE_RADIANCE     174 /* Day/Good: light room + blind */
+#define GF_INVOKE_IMMOLATE     175 /* Fire: self-centered fire ball */
+#define GF_INVOKE_BLOODLUST    176 /* Flesh/Evil: damage+heal from all visible */
+#define GF_INVOKE_VERDANT      177 /* Nature: summon friendly monster */
+#define GF_INVOKE_TEMPEST      178 /* Air/Water: lightning AoE */
+#define GF_INVOKE_STONESKIN    179 /* Stone: massive shield + AC */
+#define GF_INVOKE_TIME_WARP    180 /* Time/Change: haste self */
+#define GF_INVOKE_VOID_GAZE    181 /* Unbeing/Chaos: phase+confuse enemies */
+#define GF_INVOKE_MIND_BLAST   182 /* Smarts/Infinity: psi damage cone */
+#define GF_INVOKE_WARP         183 /* Small/Energy: teleport all visible enemies */
+#define GF_INVOKE_AVATAR       184 /* Large/Matter: summon powerful ally */
+#define GF_INVOKE_RACIAL_CALL  185 /* Racial gods: summon racial allies */
+#define GF_INVOKE_BEING        186 /* Being: full heal + cure */
+#define GF_INVOKE_STASIS       187 /* Stasis: mass slow + hold */
 
 
 /*
@@ -1035,6 +1082,34 @@
 #define FEAT_OIL_BURNING        206
 #define FEAT_FIRE               FEAT_OIL_BURNING
 
+/* Oiled terrain variants (kept in the floor index range 64-95) */
+#define FEAT_OIL_PIT            85
+#define FEAT_OIL_BURNING_PIT    86
+#define FEAT_OIL_HILL           87
+#define FEAT_OIL_BURNING_HILL   88
+
+#define feat_is_oil(F) \
+    ((F) == FEAT_OIL || (F) == FEAT_OIL_PIT || (F) == FEAT_OIL_HILL)
+
+#define feat_is_burning_oil(F) \
+    ((F) == FEAT_OIL_BURNING || (F) == FEAT_OIL_BURNING_PIT || \
+     (F) == FEAT_OIL_BURNING_HILL)
+
+#define feat_is_any_oil(F) (feat_is_oil(F) || feat_is_burning_oil(F))
+
+/* Potion splash pools with per-turn timer (fuel field counts down) */
+#define feat_is_pool_with_timer(F) \
+    ((F) == FEAT_POISON_POOL || (F) == FEAT_WATER_POOL || \
+     (F) == FEAT_HEALING_MIST || (F) == FEAT_MUTATION_CLOUD)
+
+/* Elemental hazards: acid streams/pools and lava (walkable grids that the
+ * per-turn environment sweep must process).  Magma seams are walls and are
+ * handled per-monster in mon_process_terrain(), so they are excluded here to
+ * avoid forcing the full-grid sweep on every level. */
+#define feat_is_elemental_hazard(F) \
+    ((F) == FEAT_ACID || (F) == FEAT_FLOW_ACID || \
+     (F) == FEAT_SHAL_LAVA || (F) == FEAT_DEEP_LAVA)
+
 #define FEAT_DREAM_PORTAL       207
 #define FEAT_DREAM_EXIT         217
 #define FEAT_RUNE_A             208
@@ -1080,6 +1155,11 @@
 #define FEAT_HIDDEN_FLOOR       222
 #define FEAT_RUIN_DOOR          223
 
+#define FEAT_PRESSURE_PLATE     224 /* Sanctum pressure plate */
+#define FEAT_MIRROR_NE          225 /* Mirror reflecting NE-SW */
+#define FEAT_MIRROR_NW          226 /* Mirror reflecting NW-SE */
+#define FEAT_MAZE_GATE          227 /* Teleport maze gateway */
+
 /* Altars. */
 #define FEAT_ALTAR_HEAD         128
 #define FEAT_ALTAR_TAIL         159
@@ -1111,6 +1191,12 @@
 #define FEAT_SMOKE              236 /* Created by fire/magic, provides concealment */
 #define FEAT_TALL_GRASS         237 /* Light cover, stealth bonus */
 #define FEAT_REEDS              238 /* Water cover, light */
+
+/* Potion splash pool terrains (239-242) */
+#define FEAT_POISON_POOL        239 /* 3x3 poison cloud from thrown potion */
+#define FEAT_WATER_POOL         240 /* 3x3 water splash from thrown potion */
+#define FEAT_HEALING_MIST       241 /* 3x3 healing mist from thrown potion */
+#define FEAT_MUTATION_CLOUD     242 /* 3x3 mutation cloud from thrown potion */
 
 /*
  * Cover system constants
@@ -1600,9 +1686,10 @@
 #define TV_TOME         103 /* Ancient Tome */
 #define TV_STRANGE_ARTIFACT 104 /* Strange Artifact */
 #define TV_UNSTABLE_SCROLL 105
+#define TV_VOLATILE_POTION 106
 
 /* Maximum TV_XXX value */
-#define MAX_TVAL 106
+#define MAX_TVAL 107
 
 /* The sval codes for TV_JUNK */
 #define SV_BROKEN_STICK         6
@@ -2500,7 +2587,8 @@
 #define PROJECT_GENOCIDE   0x00001000 /* Hack -- Genocide. */
 #define PROJECT_AIM        0x00002000 /* Stop at target. */
 #define PROJECT_THRU       0x00004000 /* Pass through monsters. */
-#define PROJECT_XXX8	   0x00008000
+#define PROJECT_AREA	   0x00008000 /* Hit everything outside the viewable area (Area spells) */
+#define PROJECT_AREA_BUFFER 10 /* Area spells reach this many tiles past the edge of view */
 #define PROJECT_XXX9	   0x00010000
 #define PROJECT_XXX10	   0x00020000
 #define PROJECT_XXX11	   0x00040000
@@ -2953,6 +3041,7 @@
 #define MFLAG_OIL_SOAKED  0x1000 /* Monster is soaked in oil */
 #define MFLAG_ON_FIRE     0x2000 /* Monster is on fire */
 #define MFLAG_STRUGGLING  0x4000 /* Monster is struggling in current environment */
+#define MFLAG_GROUNDED    0x8000 /* Monster was knocked out of the sky (cannot fly) */
 
 
 /*
@@ -3307,53 +3396,54 @@
 #define OPT_dungeon_stair			41
 #define OPT_flow_by_sound			42
 #define OPT_flow_by_smell			43
-#define OPT_track_follow			44
-#define OPT_track_target			45
-#define OPT_smart_learn				46
-#define OPT_smart_cheat				47
-#define OPT_view_reduce_lite		48
-#define OPT_view_reduce_view		49
-#define OPT_avoid_abort				50
-#define OPT_avoid_other				51
-#define OPT_flush_failure			52
-#define OPT_flush_disturb			53
-#define OPT_flush_command			54
-#define OPT_fresh_before			55
-#define OPT_fresh_after				56
-#define OPT_fresh_message			57
-#define OPT_compress_savefile		58
-#define OPT_hilite_player			59
-#define OPT_view_yellow_lite		60
-#define OPT_view_bright_lite		61
-#define OPT_view_granite_lite		62
-#define OPT_view_special_lite		63
-#define OPT_cripple_pets                64
-#define OPT_allow_theme_vaults          65
-#define OPT_weirdness_is_rare           66
-#define OPT_named_monsters              67
-#define OPT_flavored_attacks            68
-#define OPT_confirm_prayers             69
-#define OPT_wiz_lite_town               70
-#define OPT_monsters_speak              71
-#define OPT_confirm_crime               72
-#define OPT_unfair_monsters             73
-#define OPT_show_inven_equip            74
-#define OPT_artifact_damage             75
-#define OPT_vault_shops                 76
-#define OPT_center_player               77
-#define OPT_sort_items                  78
-#define OPT_conserve_slots              79
-#define OPT_easy_open                   80
-#define OPT_easy_alter                  81
-#define OPT_verify_destroy              82
-#define OPT_verify_destroy_junk         83
-#define OPT_center_running              84
-#define OPT_hidden_pet_messages         85
-#define OPT_almost_center_player        86
-#define OPT_87                          87
-#define OPT_88                          88
-#define OPT_89                          89
-#define OPT_MAX                         90
+#define OPT_track_follow			48
+#define OPT_track_target			49
+#define OPT_smart_learn				50
+#define OPT_smart_cheat				51
+#define OPT_view_reduce_lite		52
+#define OPT_view_reduce_view		53
+#define OPT_avoid_abort				54
+#define OPT_avoid_other				55
+#define OPT_flush_failure			56
+#define OPT_flush_disturb			57
+#define OPT_flush_command			58
+#define OPT_fresh_before			59
+#define OPT_fresh_after				60
+#define OPT_fresh_message			61
+#define OPT_compress_savefile		62
+#define OPT_hilite_player			63
+#define OPT_view_yellow_lite		64
+#define OPT_view_bright_lite		65
+#define OPT_view_granite_lite		66
+#define OPT_view_special_lite		67
+#define OPT_cripple_pets                68
+#define OPT_allow_theme_vaults          69
+#define OPT_weirdness_is_rare           70
+#define OPT_named_monsters              71
+#define OPT_flavored_attacks            72
+#define OPT_confirm_prayers             73
+#define OPT_wiz_lite_town               74
+#define OPT_monsters_speak              75
+#define OPT_confirm_crime               76
+#define OPT_unfair_monsters             77
+#define OPT_show_inven_equip            78
+#define OPT_artifact_damage             79
+#define OPT_vault_shops                 80
+#define OPT_center_player               81
+#define OPT_sort_items                  82
+#define OPT_conserve_slots              83
+#define OPT_easy_open                   84
+#define OPT_easy_alter                  85
+#define OPT_verify_destroy              86
+#define OPT_verify_destroy_junk         87
+#define OPT_center_running              88
+#define OPT_hidden_pet_messages         89
+#define OPT_almost_center_player        90
+#define OPT_monster_few                 91
+#define OPT_monster_lots                92
+#define OPT_show_cover_overlay          94
+#define OPT_MAX                         95
+
 
 
 /*
@@ -3446,6 +3536,7 @@
 #define center_running                  op_ptr->opt[OPT_center_running]
 #define hidden_pet_messages             op_ptr->opt[OPT_hidden_pet_messages]
 #define almost_center_player            op_ptr->opt[OPT_almost_center_player]
+#define show_cover_overlay              op_ptr->opt[OPT_show_cover_overlay]
 
 /*** Macro Definitions ***/
 
@@ -3571,14 +3662,15 @@
  *
  */
 #define cave_floor_bold(Y,X) \
-     (!(cave_feat[Y][X] & 0x20) || (cave_feat[Y][X] >= FEAT_SLOPE && cave_feat[Y][X] <= FEAT_ESCAPE_PIT))
+    (!(cave_feat[Y][X] & 0x20) || (cave_feat[Y][X] >= FEAT_SLOPE && cave_feat[Y][X] <= FEAT_ESCAPE_PIT) || \
+     (cave_feat[Y][X] >= FEAT_TRAP_MANA && cave_feat[Y][X] <= FEAT_TRAP_BOULDER_START))
 
 
 /*
  * Does the grid allow light to pass through?
  */
 #define cave_floor_bold_los(Y,X) \
-     (cave_floor_bold(Y, X) && cave_feat[Y][X] != FEAT_FOG && cave_feat[Y][X] != FEAT_CHAOS_FOG)
+     (cave_floor_bold(Y, X) && cave_feat[Y][X] != FEAT_FOG && cave_feat[Y][X] != FEAT_CHAOS_FOG && cave_feat[Y][X] != FEAT_FOG_DENSE && cave_feat[Y][X] != FEAT_SMOKE)
 
 /*
  * Determine if a "legal" grid is a "clean" floor grid

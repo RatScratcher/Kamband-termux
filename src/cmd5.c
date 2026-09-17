@@ -525,7 +525,7 @@ static void name_spell(spell * s_ptr)
 		buff2 = "Blast";
 
 	}
-	else if (pnode->proj_flags & PROJECT_METEOR_SHOWER)
+	else if (pnode->proj_flags & (PROJECT_METEOR_SHOWER | PROJECT_AREA))
 	{
 		buff2 = "Area";
 
@@ -828,8 +828,8 @@ bool spell_generate_new(int plev)
 	}
 	else if (chance < 90)
 	{
-		pnode->proj_flags |= PROJECT_METEOR_SHOWER;
-		pnode->safe = FALSE;
+		pnode->proj_flags |= PROJECT_AREA;
+		pnode->safe = TRUE;
 		pnode->dam_dice = dice;
 		pnode->dam_sides = sides;
 
@@ -1261,16 +1261,22 @@ void do_cmd_cast_power(void)
 				msg_print("You cannot throw it there.");
 				return;
 			}
-			if (!projectable(y, x, ny, nx))
+			/* The destination must be visible to the player.  Walls, pits and
+			 * elemental streams are legal targets (the monster slams into the
+			 * wall or lands in the stream), so we only require the destination
+			 * itself to be in view -- an LOS floor-to-floor path check would
+			 * reject walls and streams whenever the line clips them. */
+			if (!player_has_los_bold(ny, nx))
 			{
-				msg_print("Something blocks the path.");
+				msg_print("You cannot see to throw it there.");
 				return;
 			}
 
-			/* Execute the toss using the helper we refined earlier */
+			/* Execute the toss using the helper we refined earlier.  The
+			 * "You seize ... and hurl them!" message is printed inside
+			 * telekinetic_toss_aux before the impact/damage messages. */
 			if (telekinetic_toss_aux(y, x, ny, nx, 0, TRUE))
 			{
-				msg_format("You seize %s and hurl them!", m_name);
 				cast = TRUE;
 				goto finalize_spell;
 			}
@@ -1322,9 +1328,10 @@ void do_cmd_cast_power(void)
 				msg_print("You cannot throw it there.");
 				return;
 			}
-			if (!projectable(y, x, ny, nx))
+			/* Visible-wall/stream destinations are fine -- see the monster case. */
+			if (!player_has_los_bold(ny, nx))
 			{
-				msg_print("Something blocks the path.");
+				msg_print("You cannot see to throw it there.");
 				return;
 			}
 
@@ -1492,8 +1499,23 @@ int generate_mutation(bool silent)
 
 	while (looper)
 	{
-		which_mut = rand_int(MAX_MUTS);
+		/* Weighted mutation selection:
+		 * T1 (0-23, common):     3x weight = 72 slots
+		 * T2 (24-46, uncommon):   2x weight = 46 slots
+		 * T3 (47-68, rare):       1x weight = 22 slots
+		 * Total: 140 buckets.
+		 */
+		which_mut = rand_int(140);
 
+		/* Convert weighted index to mutation index */
+		if (which_mut < 72)           /* T1: indices 0-23, weight 3 each */
+			which_mut = which_mut / 3;
+		else if (which_mut < 118)    /* T2: indices 24-46, weight 2 each */
+			which_mut = 24 + (which_mut - 72) / 2;
+		else                         /* T3: indices 47-68, weight 1 each */
+			which_mut = 47 + (which_mut - 118);
+
+		/* Skip negative mutations (MUT_MINUS_INT to MUT_MINUS_FIGHT) */
 		if (which_mut >= MUT_MINUS_INT && which_mut <= MUT_MINUS_FIGHT) continue;
 
 		if (!p_ptr->mutations[which_mut])

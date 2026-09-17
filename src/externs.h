@@ -169,6 +169,13 @@ extern s16b view_x[VIEW_MAX];
 extern s16b temp_n;
 extern s16b temp_y[TEMP_MAX];
 extern s16b temp_x[TEMP_MAX];
+extern int floor_tile_count;
+extern s16b *floor_tile_y;
+extern s16b *floor_tile_x;
+extern bool level_has_oil;
+extern bool level_has_boulders;
+extern bool level_has_pools;
+extern bool level_has_hazards;
 extern s16b macro__num;
 extern cptr *macro__pat;
 extern cptr *macro__act;
@@ -189,6 +196,7 @@ extern char angband_sound_name[SOUND_MAX][16];
 extern object_type *o_list;
 extern monster_type m_list[MAX_M_IDX];
 extern monster_guard_data *m_guard[MAX_M_IDX];
+extern smart_ai_meta *m_smart_ai[MAX_M_IDX];
 extern generator gen_list[MAX_GENERATORS];
 extern byte recipe_recall[MAX_RECIPES];
 extern byte quest_status[MAX_QUESTS];
@@ -269,6 +277,9 @@ extern bool item_tester_automatic;
 extern bool(*ang_sort_comp) (vptr u, vptr v, int a, int b);
 extern void (*ang_sort_swap) (vptr u, vptr v, int a, int b);
 extern bool(*get_mon_num_hook) (int r_idx);
+extern void set_monster_biome_filter(byte biome);
+extern bool place_biome_resident(int y, int x);
+extern bool place_biome_pit(int y, int x, int flags, byte biome);
 extern bool(*get_obj_num_hook) (int k_idx);
 extern bool angband_keymap_flag;
 extern bool hack_punish_theft;
@@ -277,10 +288,12 @@ extern bool store_combine_flag;
 
 extern s16b cave_cost[DUNGEON_HGT][DUNGEON_WID];
 extern s16b cave_when[DUNGEON_HGT][DUNGEON_WID];
+extern byte cave_noise[DUNGEON_HGT][DUNGEON_WID];
 extern cave_type cave[DUNGEON_HGT][DUNGEON_WID];
 extern s16b cave_elev[DUNGEON_HGT][DUNGEON_WID];
 extern u16b cave_info[DUNGEON_HGT][DUNGEON_WID];
 extern byte cave_sector[DUNGEON_HGT][DUNGEON_WID];
+extern byte cave_biome[DUNGEON_HGT][DUNGEON_WID];
 extern byte cave_feat[DUNGEON_HGT][DUNGEON_WID];
 extern cover_data *cave_cover[DUNGEON_HGT][DUNGEON_WID];
 extern object_type *cave_o_idx[DUNGEON_HGT][DUNGEON_WID];
@@ -313,6 +326,8 @@ extern bool los(int y1, int x1, int y2, int x2);
 extern bool player_can_see_bold(int y, int x);
 extern bool no_lite(void);
 extern bool cave_valid_bold(int y, int x);
+extern bool cave_monster_safe_bold(int y, int x);
+extern bool is_elevation_access(int feat);
 extern void map_info(int y, int x, byte * ap, char *cp);
 extern void move_cursor_relative(int y, int x);
 extern void print_rel(char c, byte a, int y, int x);
@@ -331,6 +346,12 @@ extern void map_area(void);
 extern void wiz_lite(void);
 extern void wiz_dark(void);
 extern void cave_set_feat(int y, int x, int feat);
+extern int feat_oil_to_burning(int feat);
+extern int feat_burning_to_base(int feat);
+extern int feat_burning_to_oil(int feat);
+extern void ignite_oil_tile(int y, int x);
+extern void create_oil_slick(int y, int x);
+extern void create_potion_splash(int y, int x, int feat, int duration);
 extern void mmove2(int *y, int *x, int y1, int x1, int y2, int x2);
 extern bool projectable(int y1, int x1, int y2, int x2);
 extern bool target_clear(monster_type * m_ptr, int x2, int y2);
@@ -363,6 +384,10 @@ extern byte elev_color(int y, int x, byte base_color);
 extern char elev_symbol(int y, int x, char base_sym);
 extern bool can_move_to_elev(int y, int x);
 extern int get_movement_cost(int y, int x);
+
+/* Floor tile cache for fast random placement */
+extern void rebuild_floor_cache(void);
+extern bool random_floor_location(int *y, int *x);
 
 /* cmd1.c */
 extern bool test_hit_fire(int chance, int ac, int vis);
@@ -451,7 +476,10 @@ extern void do_cmd_browse(void);
 extern void do_cmd_study(void);	/* -KMW- */
 extern void do_cmd_cast(void);
 extern void do_cmd_pray(void);
+extern void do_cmd_invoke(void);
+extern void compute_favor_tier(void);
 extern void trigger_unstable_effect(int effect_id, bool stabilized);
+extern void trigger_volatile_potion(int effect_id, bool stabilized);
 
 extern bool cause_spell_effect(spell * s_ptr);
 extern bool spell_generate_new(int plev);
@@ -569,6 +597,11 @@ extern void interaction_rune(int y, int x);
 extern void interaction_lever(int y, int x);
 extern void interaction_plate(int y, int x);
 extern void interaction_idol(int y, int x);
+extern void interaction_pressure_plate(int y, int x);
+extern void interaction_mirror(int y, int x);
+extern void interaction_maze_tile(int y, int x);
+extern void interaction_cascade_rune(int y, int x);
+extern void tick_puzzle_timer(void);
 extern void build_folly_vault(int y, int x);
 
 /* load.c */
@@ -601,6 +634,8 @@ extern void lore_treasure(int m_idx, int num_item, int num_gold);
 extern void update_mon(int m_idx, bool full);
 extern void update_monsters(bool full);
 extern bool monster_check_cliff_move(int m_idx, int ny, int nx);
+extern int monster_fall_damage(const monster_type *m_ptr, int levels);
+extern bool monster_can_fly(const monster_type *m_ptr);
 extern void monster_swap(int y1, int x1, int y2, int x2);
 extern void mon_process_terrain(int m_idx, int y, int x);
 extern s16b player_place(int y, int x);
@@ -999,6 +1034,17 @@ extern void strike_it_lucky(void);
 /* lua.c */
 
 extern errr init_lua(void);
+extern void lua_on_turn(void);
+extern void lua_on_level_load(void);
+extern void lua_on_monster_death(int r_idx, int y, int x);
+extern void lua_on_player_damage(int amount, int r_idx);
+extern void lua_on_player_death(void);
+extern void lua_on_level_gen(void);
+extern void lua_on_item_pickup(int tval, int sval);
+extern void lua_on_item_drop(int tval, int sval);
+extern void lua_on_quest_complete(void);
+extern void lua_on_dream_enter(void);
+extern void lua_on_dream_slip(void);
 
 /* patrol.c */
 extern void init_patrol_system(void);
@@ -1010,6 +1056,14 @@ extern void setup_squad_patrol(int *m_idx_list, int num_monsters, int center_y, 
 extern bool execute_patrol_behavior(int m_idx);
 extern void alert_nearby_guards(int y, int x, int radius);
 extern bool monster_is_guarding(int m_idx);
+
+/* Smart monster AI system */
+extern smart_ai_meta *alloc_smart_ai(int m_idx);
+extern void free_smart_ai(int m_idx);
+extern bool execute_smart_ai(int m_idx);
+extern void decay_noise(void);
+extern void project_noise(int y, int x, int radius, int strength);
+extern void trigger_infighting(int target_m_idx, int attacker_m_idx);
 extern void monster_spotted_target(int m_idx, int ty, int tx);
 
 
@@ -1049,3 +1103,4 @@ extern void user_name(char *buf, int id);
 /* main.c */
 /* extern int main(int argc, char *argv[]); */
 extern void get_moves(int m_idx, int mm[5]);
+extern bool get_moves_aux(int m_idx, int *yp, int *xp);

@@ -2248,6 +2248,15 @@ bool do_cmd_walk_test(int y, int x)
 		return TRUE;
 
 	}
+	else if (cave_feat[y][x] == FEAT_TALL_GRASS ||
+	         cave_feat[y][x] == FEAT_REEDS ||
+	         cave_feat[y][x] == FEAT_FOG_DENSE ||
+	         cave_feat[y][x] == FEAT_SMOKE)
+	{
+		/* Walkable cover tiles — passable but provide concealment */
+		return TRUE;
+
+	}
 	else if ((cave_feat[y][x] >= FEAT_QUEST_ENTER &&
 			cave_feat[y][x] <= FEAT_QUEST_EXIT) ||
 		cave_feat[y][x] == FEAT_STORE_EXIT)
@@ -2975,6 +2984,95 @@ void do_cmd_fire(void)
 		}
 	}
 
+	/* Oil flasks create a slick or a fireball instead of the normal drop/break */
+	if (o_ptr->tval == TV_FLASK && o_ptr->sval == 0) {
+		bool fiery = (cave_feat[y][x] == FEAT_SHAL_LAVA ||
+		              cave_feat[y][x] == FEAT_DEEP_LAVA ||
+		              feat_is_burning_oil(cave_feat[y][x]));
+
+		if (fiery) {
+			msg_print("The flask explodes in flames!");
+			fire_explosion(y, x, GF_FIRE, 1, o_ptr->number * damroll(2, 6));
+		} else {
+			msg_print("The flask shatters, spilling oil.");
+			create_oil_slick(y, x);
+		}
+
+		remove_object(o_ptr);
+		return;
+	}
+
+	/* Potions break on impact, creating splash effects */
+	if (o_ptr->tval == TV_POTION) {
+		int pfeat = -1;
+		int pdur = 1;
+		cptr pmsg = "The potion shatters.";
+
+		switch (o_ptr->sval) {
+			case SV_POTION_POISON:
+				pfeat = FEAT_POISON_POOL; pdur = 3;
+				pmsg = "The potion shatters, releasing a cloud of poison!";
+				break;
+			case SV_POTION_WATER:
+				break;
+			case SV_POTION_SALT_WATER:
+				pfeat = FEAT_POISON_POOL; pdur = 3;
+				pmsg = "The salt water splashes, stinging everything!";
+				break;
+			case SV_POTION_CURE_LIGHT:
+			case SV_POTION_CURE_SERIOUS:
+			case SV_POTION_CURE_CRITICAL:
+			case SV_POTION_CURE_POISON:
+			case SV_POTION_HEALING:
+			case SV_POTION_STAR_HEALING:
+			case SV_POTION_LIFE:
+			case SV_POTION_CURE_MUTATION:
+				pfeat = FEAT_HEALING_MIST; pdur = 1;
+				pmsg = "The potion shatters, releasing a healing mist!";
+				break;
+			case SV_POTION_MUTATION:
+				pfeat = FEAT_MUTATION_CLOUD; pdur = 1;
+				pmsg = "The potion shatters, releasing a swirling mutation cloud!";
+				break;
+			default:
+				break;
+		}
+
+		if (pfeat >= 0) {
+			msg_print(pmsg);
+			create_potion_splash(y, x, pfeat, pdur);
+			remove_object(o_ptr);
+			return;
+		}
+
+		/* Water potion special handling */
+		if (o_ptr->sval == SV_POTION_WATER) {
+
+			if (feat_is_burning_oil(cave_feat[y][x])) {
+				int base = feat_burning_to_base(cave_feat[y][x]);
+				if (base >= 0) {
+					cave_set_feat(y, x, base);
+					msg_print("The water extinguishes the flames!");
+				}
+				remove_object(o_ptr);
+				return;
+			}
+
+			if (cave_feat[y][x] == FEAT_SHAL_LAVA ||
+			    cave_feat[y][x] == FEAT_DEEP_LAVA) {
+				msg_print("The water hits the lava, forming a crust of cooled rock!");
+				create_potion_splash(y, x, FEAT_ICE, 3);
+				remove_object(o_ptr);
+				return;
+			}
+
+			msg_print("The water splashes across the floor.");
+			create_potion_splash(y, x, FEAT_WATER_POOL, 3);
+			remove_object(o_ptr);
+			return;
+		}
+	}
+
 	/* Drop (or break) near that location */
 	drop_near(o_ptr, TRUE, y, x);
 }
@@ -3339,6 +3437,100 @@ void do_cmd_throw(void)
 		}
 	}
 
+	/* Oil flasks create a slick or a fireball instead of the normal drop/break */
+	if (o_ptr->tval == TV_FLASK && o_ptr->sval == 0) {
+		bool fiery = (cave_feat[y][x] == FEAT_SHAL_LAVA ||
+		              cave_feat[y][x] == FEAT_DEEP_LAVA ||
+		              feat_is_burning_oil(cave_feat[y][x]));
+
+		if (fiery) {
+			msg_print("The flask explodes in flames!");
+			fire_explosion(y, x, GF_FIRE, 1, o_ptr->number * damroll(2, 6));
+		} else {
+			msg_print("The flask shatters, spilling oil.");
+			create_oil_slick(y, x);
+		}
+
+		remove_object(o_ptr);
+		return;
+	}
+
+	/* Potions break on impact, creating splash effects */
+	if (o_ptr->tval == TV_POTION) {
+		int pfeat = -1;
+		int pdur = 1;
+		cptr pmsg = "The potion shatters.";
+
+		switch (o_ptr->sval) {
+			case SV_POTION_POISON:
+				pfeat = FEAT_POISON_POOL; pdur = 3;
+				pmsg = "The potion shatters, releasing a cloud of poison!";
+				break;
+			case SV_POTION_WATER:
+				/* Special: handled below */
+				break;
+			case SV_POTION_SALT_WATER:
+				pfeat = FEAT_POISON_POOL; pdur = 3;
+				pmsg = "The salt water splashes, stinging everything!";
+				break;
+			case SV_POTION_CURE_LIGHT:
+			case SV_POTION_CURE_SERIOUS:
+			case SV_POTION_CURE_CRITICAL:
+			case SV_POTION_CURE_POISON:
+			case SV_POTION_HEALING:
+			case SV_POTION_STAR_HEALING:
+			case SV_POTION_LIFE:
+			case SV_POTION_CURE_MUTATION:
+				pfeat = FEAT_HEALING_MIST; pdur = 1;
+				pmsg = "The potion shatters, releasing a healing mist!";
+				break;
+			case SV_POTION_MUTATION:
+				pfeat = FEAT_MUTATION_CLOUD; pdur = 1;
+				pmsg = "The potion shatters, releasing a swirling mutation cloud!";
+				break;
+			default:
+				/* Other potions just break, no splash */
+				break;
+		}
+
+		if (pfeat >= 0) {
+			msg_print(pmsg);
+			create_potion_splash(y, x, pfeat, pdur);
+			remove_object(o_ptr);
+			return;
+		}
+
+		/* Water potion special handling */
+		if (o_ptr->sval == SV_POTION_WATER) {
+			/* Extinguish fire/burning oil at impact point */
+			if (feat_is_burning_oil(cave_feat[y][x])) {
+				int base = feat_burning_to_base(cave_feat[y][x]);
+				if (base >= 0) {
+					cave_set_feat(y, x, base);
+					msg_print("The water extinguishes the flames!");
+				}
+				remove_object(o_ptr);
+				return;
+			}
+
+			/* Lava → cooled crust (ice bridge) */
+			if (cave_feat[y][x] == FEAT_SHAL_LAVA ||
+			    cave_feat[y][x] == FEAT_DEEP_LAVA) {
+				msg_print("The water hits the lava, forming a crust of cooled rock!");
+				create_potion_splash(y, x, FEAT_ICE, 3);
+				remove_object(o_ptr);
+				return;
+			}
+
+			msg_print("The water splashes across the floor.");
+			create_potion_splash(y, x, FEAT_WATER_POOL, 3);
+			remove_object(o_ptr);
+			return;
+		}
+
+		/* Non-splash potions fall through to drop_near */
+	}
+
 	/* Drop (or break) near that location */
 	drop_near(o_ptr, TRUE, y, x);
 }
@@ -3482,13 +3674,7 @@ bool do_elevated_move(int dir, int pickup)
     /* Handle the elevation change */
     if (dst_elev < src_elev && src_elev - dst_elev >= 1) {
         /* Descending height */
-        bool is_safe_transit = (feat == FEAT_RAMP || feat == FEAT_LADDER ||
-                                feat == FEAT_STAIRS || feat == FEAT_ROPE ||
-                                feat == FEAT_SLOPE || feat == FEAT_ESCAPE_PIT ||
-                                feat == FEAT_JUMP_POINT ||
-                                src_feat == FEAT_RAMP || src_feat == FEAT_LADDER ||
-                                src_feat == FEAT_STAIRS || src_feat == FEAT_ROPE ||
-                                src_feat == FEAT_SLOPE || src_feat == FEAT_ESCAPE_PIT);
+        bool is_safe_transit = (is_elevation_access(feat) || is_elevation_access(src_feat));
 
         if (!is_safe_transit) {
 

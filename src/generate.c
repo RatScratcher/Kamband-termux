@@ -59,6 +59,16 @@ static void universal_stamp(int y0, int x0, stamp_type s)
             if (!s.overwrite && get_elevation(y, x) != ELEV_GROUND) continue;
             if (!s.overwrite && (cave_info[y][x] & CAVE_ROOM)) continue;
 
+            /* Never stamp terrain onto vaults, even with overwrite (the shifting
+             * maze wall stamp and plaza bridge stamp must not breach special rooms
+             * and liberate their out-of-depth guardians). */
+            if (cave_info[y][x] & CAVE_ICKY) continue;
+
+            /* Never stamp terrain onto a monster (guards, folly vaults and
+             * ambushes are placed before sectors and must not be buried in
+             * walls or dropped into hazards). */
+            if (cave_m_idx[y][x] != 0) continue;
+
             /* Never stamp terrain onto Dark Maze sectors */
             if (cave_sector[y][x] == SECTOR_DARK) continue;
 
@@ -186,6 +196,10 @@ static void universal_stamp(int y0, int x0, stamp_type s)
 #define DUN_OPEN_CHAOS  10
 #define DUN_OPEN_MAZE   10
 #define DUN_OPEN_FOG    10
+
+/* Chance (percent) that an ordinary dungeon level becomes a compact 100x100
+ * "relief" level instead of a full-sized cave. */
+#define DUN_SMALL_LEVEL 10
 
 #define DUN_WILD_STAIRS 30 /* Chance of finding FEAT_SHAFT in the wild. */
 #define DUN_WILD_VAULT  100	/* Chance of finding a wilderness vault. */
@@ -366,6 +380,267 @@ static room_data room[ROOM_MAX] = {
 };
 
 
+
+/*
+ * Per-biome generation parameters.
+ *
+ * Option 1: centralize the previously scattered per-biome styling into a
+ * single data-driven table so the sector builders, caverns and the CA
+ * smoothing pass all read from one place.  Weighted tables use cumulative
+ * chance thresholds against a rand_int(100) roll, preserving the original
+ * "if (roll < X)" semantics exactly.
+ */
+typedef struct
+{
+    byte pct;   /* Cumulative threshold: pick this entry when roll < pct */
+    byte value; /* Feature or sector type to select */
+} biome_weight_choice;
+
+typedef struct
+{
+    byte count;                   /* Number of weighted choices */
+    biome_weight_choice choice[8]; /* Ascending pct order (up to 7 sector types) */
+    byte fallback;                /* Used when roll >= last pct (or count == 0) */
+} biome_weight_table;
+
+/*
+ * One biome streamer entry: an independent (feature, chance) streamer roll,
+ * depth-gated the same way as the classic Angband passes.
+ */
+typedef struct
+{
+    byte feat;      /* Streamer feature */
+    byte passes;    /* Independent streamer calls */
+    byte chance;    /* % chance per call */
+    byte killwall;  /* 1 = may cut through walls (deep hazards) */
+    byte min_depth; /* Only if p_ptr->depth >= min_depth */
+    byte max_depth; /* Only if p_ptr->depth <= max_depth (255 = any) */
+} biome_stream_entry;
+
+typedef struct
+{
+    byte count;                /* Number of entries */
+    biome_stream_entry entry[12];
+} biome_stream_table;
+
+typedef struct
+{
+    biome_weight_table floor_fill;   /* Populated sector floor styling */
+    biome_weight_table cavern_fill;  /* Cavern sector floor styling */
+    biome_weight_table pit_fill;     /* ELEV_LOW pit fill feature */
+    biome_weight_table debris;       /* Tactical debris / atmosphere detail */
+    biome_weight_table pillar;       /* Cavern pillar / stalagmite stamps */
+    byte wall_outer;                 /* Wall feature for populated sectors */
+    byte wall_inner;                 /* Wall feature for caverns / smoothing */
+    byte ca_noise;                   /* Cavern initial wall density (%) */
+    byte ca_iterations;              /* Cavern CA passes */
+    byte ca_wall_min;                /* Neighbor walls (incl self) to keep a wall */
+    byte ca_wall_max;                /* Upper cap (9 = no cap) */
+    byte ca_floor_min;               /* Neighbor walls needed to grow a wall */
+    bool ca_floor_exact;             /* TRUE: grow only when walls == ca_floor_min */
+    biome_weight_table sector_roll;  /* Sector type selection thresholds (Option 2a) */
+    biome_weight_table plaza_stream; /* Plaza hazard channel feature (Option 2b) */
+    biome_weight_table plaza_detail; /* Plaza decorative detail stamps (Option 2b) */
+    biome_stream_table streamer;     /* Streamer profile (Option 3) */
+    byte residents;                  /* Biome-affiliated monsters per sector (Option 4) */
+} biome_gen_data;
+
+/*
+ * Pick a value from a weighted biome table.  Rolls 0..99 and returns
+ * the first entry whose cumulative threshold exceeds the roll; falls
+ * back to tbl->fallback when nothing matches (count == 0).
+ */
+static byte biome_pick_value(const biome_weight_table *tbl)
+{
+    int roll = rand_int(100);
+    int i;
+
+    for (i = 0; i < tbl->count; i++)
+    {
+        if (roll < tbl->choice[i].pct)
+            return tbl->choice[i].value;
+    }
+
+    return tbl->fallback;
+}
+
+/*
+ * Clamp a biome value to the valid range.  Defensive: savefiles may
+ * contain out-of-range biome bytes; the original switch statements had
+ * "default:" cases for the same reason.
+ */
+static byte biome_clamp(int biome)
+{
+    if (biome < BIOME_STONE || biome > BIOME_FUNGAL)
+        return BIOME_STONE;
+    return (byte)biome;
+}
+
+/*
+ * Determine the level's dominant biome ("mood") by scanning the block-level
+ * biome map.  Used to bias streamer selection (Option 3).  Ties go to the
+ * lowest biome index, so stone wins ties and keeps the classic baseline.
+ */
+static byte level_biome_mood(void)
+{
+    int counts[BIOME_FUNGAL + 1] = {0};
+    int y, x, best = BIOME_STONE;
+
+    for (y = 0; y < dun->row_rooms; y++)
+    {
+        for (x = 0; x < dun->col_rooms; x++)
+        {
+            counts[biome_clamp(dun->biome_map[y][x])]++;
+        }
+    }
+
+    for (y = BIOME_STONE + 1; y <= BIOME_FUNGAL; y++)
+    {
+        if (counts[y] > counts[best]) best = y;
+    }
+
+    return (byte)best;
+}
+
+/*
+ * Indexed directly by BIOME_* constants
+ * (BIOME_STONE=0, BIOME_LAVA=1, BIOME_ICE=2, BIOME_SWAMP=3, BIOME_FUNGAL=4).
+ */
+static const biome_gen_data biome_table[5] =
+{
+    /* BIOME_STONE: classic stone dungeons, no special styling */
+    {
+        {0, {{0, 0}}, FEAT_FLOOR},      /* floor_fill */
+        {0, {{0, 0}}, FEAT_FLOOR},      /* cavern_fill */
+        {4, {{20, FEAT_SWAMP}, {40, FEAT_OIL}, {60, FEAT_SHAL_WATER}, {80, FEAT_SHAL_LAVA}}, FEAT_PIT}, /* pit_fill */
+        {6, {{20, FEAT_STONE_PILLAR}, {40, FEAT_RUBBLE}, {60, FEAT_TREES}, {80, FEAT_GRASS}, {90, FEAT_BOULDER}, {100, FEAT_TALL_GRASS}}, FEAT_TALL_GRASS}, /* debris */
+        {0, {{0, 0}}, FEAT_WALL_INNER}, /* pillar */
+        FEAT_WALL_OUTER,                /* wall_outer */
+        FEAT_WALL_INNER,                /* wall_inner */
+        45, 4,                          /* ca_noise, ca_iterations */
+        4, 9, 5, FALSE,                 /* ca_wall_min, ca_wall_max, ca_floor_min, ca_floor_exact */
+        {7, {{15, SECTOR_PLAZA}, {40, SECTOR_RUINS}, {55, SECTOR_DARK}, {65, SECTOR_SHIFTING}, {75, SECTOR_HILL}, {80, SECTOR_PIT}, {100, SECTOR_CAVERN}}, SECTOR_CAVERN}, /* sector_roll (baseline) */
+        {3, {{33, FEAT_SHAL_LAVA}, {66, FEAT_ACID}, {100, FEAT_ICE}}, FEAT_ICE},                 /* plaza_stream */
+        {2, {{50, FEAT_RUBBLE}, {100, FEAT_GRASS}}, FEAT_GRASS}                                  /* plaza_detail */,
+        {10, {{FEAT_SHAL_WATER, 2, 40, 0, 0, 19}, {FEAT_DEEP_WATER, 2, 25, 1, 0, 19}, {FEAT_SHAL_LAVA, 2, 40, 0, 20, 255}, {FEAT_DEEP_LAVA, 2, 25, 1, 20, 255}, {FEAT_CHAOS_FOG, 2, 30, 1, 0, 255}, {FEAT_OIL, 6, 70, 0, 0, 255}, {FEAT_ICE, 6, 70, 0, 0, 255}, {FEAT_ACID, 6, 70, 0, 0, 255}, {FEAT_SHAL_WATER, 6, 30, 0, 0, 255}, {FEAT_SHAL_LAVA, 6, 30, 0, 0, 255}}} /* streamer (classic baseline) */,
+        0                                   /* residents: none */
+    },
+
+    /* BIOME_LAVA: volcanic rock, fire and molten pools */
+    {
+        {2, {{6, FEAT_SHAL_LAVA}, {8, FEAT_DEEP_LAVA}}, FEAT_FLOOR},
+        {2, {{8, FEAT_SHAL_LAVA}, {12, FEAT_DEEP_LAVA}}, FEAT_FLOOR},
+        {1, {{50, FEAT_SHAL_LAVA}}, FEAT_DEEP_LAVA},
+        {4, {{30, FEAT_RUBBLE}, {60, FEAT_BOULDER}, {85, FEAT_SHAL_LAVA}, {100, FEAT_FIRE}}, FEAT_FIRE},
+        {2, {{50, FEAT_DEEP_LAVA}, {100, FEAT_WALL_INNER}}, FEAT_WALL_INNER},
+        FEAT_WALL_OUTER,
+        FEAT_WALL_INNER,
+        38, 3,
+        3, 5, 5, TRUE,
+        {7, {{10, SECTOR_PLAZA}, {30, SECTOR_RUINS}, {42, SECTOR_DARK}, {52, SECTOR_SHIFTING}, {62, SECTOR_HILL}, {68, SECTOR_PIT}, {100, SECTOR_CAVERN}}, SECTOR_CAVERN}, /* sector_roll: volcanic caverns */
+        {2, {{50, FEAT_SHAL_LAVA}, {100, FEAT_DEEP_LAVA}}, FEAT_DEEP_LAVA},                       /* plaza_stream */
+        {2, {{50, FEAT_RUBBLE}, {100, FEAT_SHAL_LAVA}}, FEAT_SHAL_LAVA}                           /* plaza_detail */,
+        {6, {{FEAT_SHAL_LAVA, 3, 70, 0, 0, 255}, {FEAT_DEEP_LAVA, 3, 40, 1, 0, 255}, {FEAT_OIL, 4, 50, 0, 0, 255}, {FEAT_ACID, 4, 40, 0, 0, 255}, {FEAT_CHAOS_FOG, 2, 15, 1, 0, 255}, {FEAT_SHAL_WATER, 2, 15, 0, 0, 255}}} /* streamer: volcanic */,
+        3                                   /* residents */
+    },
+
+    /* BIOME_ICE: frozen wastes */
+    {
+        {1, {{12, FEAT_ICE}}, FEAT_FLOOR},
+        {1, {{12, FEAT_ICE}}, FEAT_FLOOR},
+        {0, {{0, 0}}, FEAT_ICE},
+        {4, {{30, FEAT_ICE}, {60, FEAT_BOULDER}, {80, FEAT_STONE_PILLAR}, {100, FEAT_FOG}}, FEAT_FOG},
+        {0, {{0, 0}}, FEAT_WALL_ICE},
+        FEAT_WALL_ICE,
+        FEAT_WALL_ICE,
+        42, 4,
+        4, 6, 5, FALSE,
+        {7, {{10, SECTOR_PLAZA}, {32, SECTOR_RUINS}, {45, SECTOR_DARK}, {55, SECTOR_SHIFTING}, {65, SECTOR_HILL}, {71, SECTOR_PIT}, {100, SECTOR_CAVERN}}, SECTOR_CAVERN}, /* sector_roll: glacial caverns */
+        {2, {{50, FEAT_ICE}, {100, FEAT_SHAL_WATER}}, FEAT_SHAL_WATER},                            /* plaza_stream */
+        {3, {{40, FEAT_ICE}, {70, FEAT_RUBBLE}, {100, FEAT_FOG}}, FEAT_FOG}                       /* plaza_detail */,
+        {6, {{FEAT_ICE, 4, 80, 0, 0, 255}, {FEAT_SHAL_WATER, 3, 50, 0, 0, 255}, {FEAT_DEEP_WATER, 3, 25, 1, 0, 255}, {FEAT_CHAOS_FOG, 2, 40, 1, 0, 255}, {FEAT_OIL, 3, 25, 0, 0, 255}, {FEAT_ACID, 3, 25, 0, 0, 255}}} /* streamer: glacial */,
+        2                                   /* residents */
+    },
+
+    /* BIOME_SWAMP: mire, mud and standing water */
+    {
+        {3, {{5, FEAT_SWAMP}, {8, FEAT_MUD}, {10, FEAT_SHAL_WATER}}, FEAT_FLOOR},
+        {3, {{10, FEAT_SWAMP}, {15, FEAT_MUD}, {20, FEAT_SHAL_WATER}}, FEAT_FLOOR},
+        {3, {{33, FEAT_SWAMP}, {66, FEAT_MUD}, {100, FEAT_SHAL_WATER}}, FEAT_SHAL_WATER},
+        {4, {{35, FEAT_SWAMP}, {65, FEAT_TREES}, {85, FEAT_MUD}, {100, FEAT_TALL_GRASS}}, FEAT_TALL_GRASS},
+        {2, {{50, FEAT_TREES}, {100, FEAT_WALL_INNER}}, FEAT_WALL_INNER},
+        FEAT_WALL_OUTER,
+        FEAT_WALL_INNER,
+        48, 4,
+        3, 7, 5, FALSE,
+        {7, {{15, SECTOR_PLAZA}, {30, SECTOR_RUINS}, {42, SECTOR_DARK}, {52, SECTOR_SHIFTING}, {64, SECTOR_HILL}, {72, SECTOR_PIT}, {100, SECTOR_CAVERN}}, SECTOR_CAVERN}, /* sector_roll: marshy hillocks */
+        {2, {{50, FEAT_SHAL_WATER}, {100, FEAT_MUD}}, FEAT_MUD},                                  /* plaza_stream */
+        {3, {{40, FEAT_SWAMP}, {70, FEAT_TREES}, {100, FEAT_TALL_GRASS}}, FEAT_TALL_GRASS}       /* plaza_detail */,
+        {6, {{FEAT_SHAL_WATER, 3, 60, 0, 0, 255}, {FEAT_MUD, 3, 50, 0, 0, 255}, {FEAT_DEEP_WATER, 3, 20, 1, 0, 255}, {FEAT_TREES, 3, 40, 1, 0, 255}, {FEAT_OIL, 3, 30, 0, 0, 255}, {FEAT_ACID, 3, 30, 0, 0, 255}}} /* streamer: mire */,
+        3                                   /* residents */
+    },
+
+    /* BIOME_FUNGAL: overgrown fungal growth */
+    {
+        {2, {{8, FEAT_GRASS}, {10, FEAT_SHRUB}}, FEAT_FLOOR},
+        {2, {{12, FEAT_GRASS}, {16, FEAT_SHRUB}}, FEAT_FLOOR},
+        {2, {{50, FEAT_GRASS}, {100, FEAT_SHRUB}}, FEAT_SHRUB},
+        {4, {{35, FEAT_GRASS}, {60, FEAT_SHRUB}, {80, FEAT_TALL_GRASS}, {100, FEAT_TREES}}, FEAT_TREES},
+        {2, {{50, FEAT_TREES}, {100, FEAT_SHRUB}}, FEAT_SHRUB},
+        FEAT_WALL_OUTER,
+        FEAT_WALL_INNER,
+        52, 5,
+        4, 9, 5, FALSE,
+        {7, {{15, SECTOR_PLAZA}, {30, SECTOR_RUINS}, {44, SECTOR_DARK}, {54, SECTOR_SHIFTING}, {66, SECTOR_HILL}, {74, SECTOR_PIT}, {100, SECTOR_CAVERN}}, SECTOR_CAVERN}, /* sector_roll: spore-filled dark caves */
+        {2, {{50, FEAT_GRASS}, {100, FEAT_SHRUB}}, FEAT_SHRUB},                                  /* plaza_stream */
+        {3, {{40, FEAT_GRASS}, {70, FEAT_SHRUB}, {100, FEAT_TREES}}, FEAT_TREES}                 /* plaza_detail */,
+        {6, {{FEAT_TREES, 3, 50, 1, 0, 255}, {FEAT_GRASS, 3, 40, 0, 0, 255}, {FEAT_SHRUB, 3, 30, 0, 0, 255}, {FEAT_TALL_GRASS, 3, 30, 0, 0, 255}, {FEAT_CHAOS_FOG, 2, 35, 1, 0, 255}, {FEAT_ACID, 3, 30, 0, 0, 255}}} /* streamer: overgrown */,
+        3                                   /* residents */
+    },
+};
+
+
+
+/*
+ * Place biome-affiliated monster residents in each non-stone sector
+ * (Option 4).  The main allocation pass stays unfiltered for variety;
+ * this injects a few themed monsters per biome sector instead.  Runs
+ * after the level layout is final so rooms/tunnels cannot overwrite
+ * the residents.
+ */
+static void place_biome_residents(void)
+{
+	int y, x;
+
+	for (y = 0; y < dun->row_rooms; y += 2)
+	{
+		for (x = 0; x < dun->col_rooms; x += 2)
+		{
+			int biome = biome_clamp(dun->biome_map[y][x]);
+			int residents = biome_table[biome].residents;
+			int placed = 0, tries;
+
+			if (residents <= 0) continue;
+
+			set_monster_biome_filter((byte)biome);
+
+			for (tries = 0; tries < 24 && placed < residents; tries++)
+			{
+				int ty = y * BLOCK_HGT + rand_int(BLOCK_HGT * 2);
+				int tx = x * BLOCK_WID + rand_int(BLOCK_WID * 2);
+
+				if (!in_bounds(ty, tx)) continue;
+				if (!cave_monster_safe_bold(ty, tx)) continue;
+
+				if (place_biome_resident(ty, tx))
+					placed++;
+			}
+		}
+	}
+
+	/* Reset the filter for anything that follows */
+	set_monster_biome_filter(BIOME_STONE);
+}
 
 /*
  * Always picks a correct direction
@@ -787,6 +1062,11 @@ static void alloc_stairs(int feat, int num, int walls, bool force_room)
 				if (!cave_safe_bold(y, x))
 					continue;
 
+				/* Never land stairs in impassable deep water
+				 * (common in swamp/ice biomes, Option 7) */
+				if (cave_feat[y][x] == FEAT_DEEP_WATER)
+					continue;
+
 				if (force_room && !(cave_info[y][x] & CAVE_ROOM))
 					continue;
 
@@ -1036,6 +1316,14 @@ static void build_streamer2(int feat, int killwall)
 								valid = FALSE;
 							}
 
+							/* Never cover a monster -- creatures placed earlier
+							 * (guards, folly vaults, ambushes) would instantly die
+							 * or get stuck in the stream. */
+							if (valid && in_bounds(cy, cx) && cave_m_idx[cy][cx] != 0)
+							{
+								valid = FALSE;
+							}
+
 							if (valid)
 							{
 								if (dy == 0 && dx == 0 && placed_island)
@@ -1132,6 +1420,9 @@ static void build_streamer2(int feat, int killwall)
 				if (cave_feat[ty][tx] >= FEAT_DOOR_HEAD && cave_feat[ty][tx] <= FEAT_DOOR_TAIL)
 					continue;
 				if (cave_feat[ty][tx] >= FEAT_SLOPE && cave_feat[ty][tx] <= FEAT_ESCAPE_PIT)
+					continue;
+				/* Never cover a monster with the pool. */
+				if (cave_m_idx[ty][tx] != 0)
 					continue;
 				/* Clear previous contents, add proper vein type */
 				cave_feat[ty][tx] = feat;
@@ -2233,6 +2524,8 @@ static void build_type4(int yval, int xval)
 static void build_type5(int yval, int xval)
 {
 	int y, x, y1, x1, y2, x2;
+	int biome = biome_clamp(cave_biome[yval][xval]);
+	const biome_gen_data *bi = &biome_table[biome];
 
 	if (seed_dungeon)
 	{
@@ -2247,12 +2540,16 @@ static void build_type5(int yval, int xval)
 	x2 = xval + 11;
 
 
-	/* Place the floor area */
+	/* Place the floor area (biome-styled approach, Option 5) */
 	for (y = y1 - 1; y <= y2 + 1; y++)
 	{
 		for (x = x1 - 1; x <= x2 + 1; x++)
 		{
-			cave_feat[y][x] = FEAT_FLOOR;
+			byte feat = biome_pick_value(&bi->floor_fill);
+			/* Never block the approach with impassable hazards */
+			if (feat == FEAT_DEEP_LAVA || feat == FEAT_DEEP_WATER)
+				feat = FEAT_FLOOR;
+			cave_feat[y][x] = feat;
 			cave_info[y][x] |= (CAVE_ROOM);
 		}
 	}
@@ -2276,16 +2573,25 @@ static void build_type5(int yval, int xval)
 	x1 = x1 + 2;
 	x2 = x2 - 2;
 
-	/* The inner walls */
+	/* Keep the inner sanctum plain so the pit monster always has a spawn tile */
+	for (y = y1; y <= y2; y++)
+	{
+		for (x = x1; x <= x2; x++)
+		{
+			cave_feat[y][x] = FEAT_FLOOR;
+		}
+	}
+
+	/* The inner walls (biome-styled) */
 	for (y = y1 - 1; y <= y2 + 1; y++)
 	{
-		cave_feat[y][x1 - 1] = FEAT_WALL_INNER;
-		cave_feat[y][x2 + 1] = FEAT_WALL_INNER;
+		cave_feat[y][x1 - 1] = bi->wall_inner;
+		cave_feat[y][x2 + 1] = bi->wall_inner;
 	}
 	for (x = x1 - 1; x <= x2 + 1; x++)
 	{
-		cave_feat[y1 - 1][x] = FEAT_WALL_INNER;
-		cave_feat[y2 + 1][x] = FEAT_WALL_INNER;
+		cave_feat[y1 - 1][x] = bi->wall_inner;
+		cave_feat[y2 + 1][x] = bi->wall_inner;
 	}
 
 
@@ -2306,8 +2612,8 @@ static void build_type5(int yval, int xval)
 			break;
 	}
 
-	/* Place a monster, ensure escorts. */
-	place_monster(yval, xval, MON_ALLOC_PIT);
+	/* Place a biome-themed monster, ensure escorts (Option 5). */
+	place_biome_pit(yval, xval, MON_ALLOC_PIT, biome);
 
 	/* Describe */
 	if (cheat_room)
@@ -2346,6 +2652,8 @@ static void build_type5(int yval, int xval)
 static void build_type6(int yval, int xval)
 {
 	int y, x, y1, x1, y2, x2;
+	int biome = biome_clamp(cave_biome[yval][xval]);
+	const biome_gen_data *bi = &biome_table[biome];
 
 
 	/* Large room */
@@ -2360,12 +2668,16 @@ static void build_type6(int yval, int xval)
 	}
 
 
-	/* Place the floor area */
+	/* Place the floor area (biome-styled approach, Option 5) */
 	for (y = y1 - 1; y <= y2 + 1; y++)
 	{
 		for (x = x1 - 1; x <= x2 + 1; x++)
 		{
-			cave_feat[y][x] = FEAT_FLOOR;
+			byte feat = biome_pick_value(&bi->floor_fill);
+			/* Never block the approach with impassable hazards */
+			if (feat == FEAT_DEEP_LAVA || feat == FEAT_DEEP_WATER)
+				feat = FEAT_FLOOR;
+			cave_feat[y][x] = feat;
 			cave_info[y][x] |= (CAVE_ROOM);
 		}
 	}
@@ -2389,16 +2701,25 @@ static void build_type6(int yval, int xval)
 	x1 = x1 + 2;
 	x2 = x2 - 2;
 
-	/* The inner walls */
+	/* Keep the inner sanctum plain so the pit monster always has a spawn tile */
+	for (y = y1; y <= y2; y++)
+	{
+		for (x = x1; x <= x2; x++)
+		{
+			cave_feat[y][x] = FEAT_FLOOR;
+		}
+	}
+
+	/* The inner walls (biome-styled) */
 	for (y = y1 - 1; y <= y2 + 1; y++)
 	{
-		cave_feat[y][x1 - 1] = FEAT_WALL_INNER;
-		cave_feat[y][x2 + 1] = FEAT_WALL_INNER;
+		cave_feat[y][x1 - 1] = bi->wall_inner;
+		cave_feat[y][x2 + 1] = bi->wall_inner;
 	}
 	for (x = x1 - 1; x <= x2 + 1; x++)
 	{
-		cave_feat[y1 - 1][x] = FEAT_WALL_INNER;
-		cave_feat[y2 + 1][x] = FEAT_WALL_INNER;
+		cave_feat[y1 - 1][x] = bi->wall_inner;
+		cave_feat[y2 + 1][x] = bi->wall_inner;
 	}
 
 
@@ -2419,8 +2740,8 @@ static void build_type6(int yval, int xval)
 			break;
 	}
 
-	/* Place some monsters, ensure escorts and groups. */
-	place_monster(yval, xval, MON_ALLOC_PIT | MON_ALLOC_GROUP);
+	/* Place biome-themed monsters, ensure escorts and groups (Option 5). */
+	place_biome_pit(yval, xval, MON_ALLOC_PIT | MON_ALLOC_GROUP, biome);
 
 	/* Message */
 	if (cheat_room)
@@ -3114,9 +3435,24 @@ static void build_tunnel_winding(int row1, int col1, int row2, int col2)
 		if (cave_feat[y][x] == FEAT_PERM_OUTER) continue;
 		if (cave_feat[y][x] == FEAT_WALL_SOLID) continue;
 
+		/* Avoid tunneling through hills and pits -- route around them
+		 * (see build_tunnel). */
+		if (cave_feat[y][x] == FEAT_HILL_TOP ||
+			cave_feat[y][x] == FEAT_ROCKY_HILL ||
+			cave_feat[y][x] == FEAT_PIT ||
+			cave_feat[y][x] == FEAT_OIL_HILL ||
+			cave_feat[y][x] == FEAT_OIL_BURNING_HILL ||
+			cave_feat[y][x] == FEAT_OIL_PIT ||
+			cave_feat[y][x] == FEAT_OIL_BURNING_PIT)
+			continue;
+
 		/* Pierce "outer" walls of rooms */
 		if (cave_feat[y][x] == FEAT_WALL_OUTER)
 		{
+			/* Never pierce vault outer walls. */
+			if (cave_info[y][x] & CAVE_ICKY)
+				continue;
+
 			if (dun->wall_n >= WALL_MAX - 1) break;
 
             /* Check next step to avoid immediate re-entry? */
@@ -3143,6 +3479,10 @@ static void build_tunnel_winding(int row1, int col1, int row2, int col2)
 		/* Tunnel through all other walls */
 		else if (cave_feat[y][x] >= FEAT_WALL_EXTRA)
 		{
+			/* Never carve through vault walls. */
+			if (cave_info[y][x] & CAVE_ICKY)
+				continue;
+
 			if (dun->tunn_n >= TUNN_MAX - 1) break;
 
 			if (dun->tunn_n < TUNN_MAX)
@@ -3179,10 +3519,15 @@ static void build_tunnel_winding(int row1, int col1, int row2, int col2)
 	int i;
 	for (i = 0; i < dun->tunn_n; i++)
 	{
+		/* A dug corridor is ground-level: reset elevation so a tunnel cut
+		 * through a hill is flat, walkable ground rather than an elevated
+		 * ridge that needs access features. */
+		set_elevation(dun->tunn[i].y, dun->tunn[i].x, ELEV_GROUND);
 		cave_feat[dun->tunn[i].y][dun->tunn[i].x] = FEAT_FLOOR;
 	}
 	for (i = 0; i < dun->wall_n; i++)
 	{
+		set_elevation(dun->wall[i].y, dun->wall[i].x, ELEV_GROUND);
 		cave_feat[dun->wall[i].y][dun->wall[i].x] = FEAT_FLOOR;
 		if (rand_int(100) < DUN_TUN_PEN) place_random_door(dun->wall[i].y, dun->wall[i].x);
 	}
@@ -3300,9 +3645,27 @@ static void build_tunnel(int row1, int col1, int row2, int col2)
 		if (cave_feat[tmp_row][tmp_col] == FEAT_WALL_SOLID)
 			continue;
 
+		/* Avoid tunneling through hills and pits -- they are elevated
+		 * terrain to be climbed (via ramps/stairs), not rock to be dug
+		 * through.  Routing around them keeps hills intact instead of
+		 * isolating sections or leaving blocked corridor stubs. */
+		if (cave_feat[tmp_row][tmp_col] == FEAT_HILL_TOP ||
+			cave_feat[tmp_row][tmp_col] == FEAT_ROCKY_HILL ||
+			cave_feat[tmp_row][tmp_col] == FEAT_PIT ||
+			cave_feat[tmp_row][tmp_col] == FEAT_OIL_HILL ||
+			cave_feat[tmp_row][tmp_col] == FEAT_OIL_BURNING_HILL ||
+			cave_feat[tmp_row][tmp_col] == FEAT_OIL_PIT ||
+			cave_feat[tmp_row][tmp_col] == FEAT_OIL_BURNING_PIT)
+			continue;
+
 		/* Pierce "outer" walls of rooms */
 		if (cave_feat[tmp_row][tmp_col] == FEAT_WALL_OUTER)
 		{
+			/* Never pierce the outer walls of vaults -- generation tunnels
+			 * must not open special rooms holding out-of-depth monsters. */
+			if (cave_info[tmp_row][tmp_col] & CAVE_ICKY)
+				continue;
+
 			/* Acquire the "next" location */
 			y = tmp_row + row_dir;
 			x = tmp_col + col_dir;
@@ -3357,6 +3720,10 @@ static void build_tunnel(int row1, int col1, int row2, int col2)
 		/* Tunnel through all other walls */
 		else if (cave_feat[tmp_row][tmp_col] >= FEAT_WALL_EXTRA)
 		{
+			/* Never carve through vault walls either. */
+			if (cave_info[tmp_row][tmp_col] & CAVE_ICKY)
+				continue;
+
 			/* Accept this location */
 			row1 = tmp_row;
 			col1 = tmp_col;
@@ -3423,6 +3790,10 @@ static void build_tunnel(int row1, int col1, int row2, int col2)
 		y = dun->tunn[i].y;
 		x = dun->tunn[i].x;
 
+		/* A dug corridor is ground-level: reset elevation so a tunnel cut
+		 * through a hill is flat, walkable ground. */
+		set_elevation(y, x, ELEV_GROUND);
+
 		/* Clear previous contents, add a floor */
 		cave_feat[y][x] = FEAT_FLOOR;
 	}
@@ -3434,6 +3805,9 @@ static void build_tunnel(int row1, int col1, int row2, int col2)
 		/* Access the grid */
 		y = dun->wall[i].y;
 		x = dun->wall[i].x;
+
+		/* A pierced wall opening is ground-level too. */
+		set_elevation(y, x, ELEV_GROUND);
 
 		/* Convert to floor grid */
 		cave_feat[y][x] = FEAT_FLOOR;
@@ -5048,7 +5422,7 @@ static void build_sector_populated(int y0, int x0)
     int y2 = (y0 + 2) * BLOCK_HGT - 1;
     int x2 = (x0 + 2) * BLOCK_WID - 1;
     int y, x, i;
-    int biome = dun->biome_map[y0][x0];
+    const biome_gen_data *bi = &biome_table[biome_clamp(dun->biome_map[y0][x0])];
 
     /* Safety */
     if (y2 >= DUNGEON_HGT) y2 = DUNGEON_HGT - 1;
@@ -5059,26 +5433,9 @@ static void build_sector_populated(int y0, int x0)
         for (x = x1; x <= x2; x++) {
             if (!in_bounds(y, x)) continue;
             if (cave_info[y][x] & CAVE_ROOM) continue; /* Protect existing rooms */
+            if (cave_m_idx[y][x] != 0) continue;       /* never fill over a monster */
             set_elevation(y, x, ELEV_GROUND);
-            int roll = rand_int(100);
-            if (biome == BIOME_ICE && roll < 12)
-                cave_feat[y][x] = FEAT_ICE;
-            else if (biome == BIOME_LAVA && roll < 6)
-                cave_feat[y][x] = FEAT_SHAL_LAVA;
-            else if (biome == BIOME_LAVA && roll < 8)
-                cave_feat[y][x] = FEAT_DEEP_LAVA;
-            else if (biome == BIOME_SWAMP && roll < 5)
-                cave_feat[y][x] = FEAT_SWAMP;
-            else if (biome == BIOME_SWAMP && roll < 8)
-                cave_feat[y][x] = FEAT_MUD;
-            else if (biome == BIOME_SWAMP && roll < 10)
-                cave_feat[y][x] = FEAT_SHAL_WATER;
-            else if (biome == BIOME_FUNGAL && roll < 8)
-                cave_feat[y][x] = FEAT_GRASS;
-            else if (biome == BIOME_FUNGAL && roll < 10)
-                cave_feat[y][x] = FEAT_SHRUB;
-            else
-                cave_feat[y][x] = FEAT_FLOOR;
+            cave_feat[y][x] = biome_pick_value(&bi->floor_fill);
         }
     }
 
@@ -5128,37 +5485,7 @@ static void build_sector_populated(int y0, int x0)
     ensure_both_elevations_access(y1, x1, y2, x2);
 
     /* 2.5 Secondary Pass: Monsters, Items, Hazards, and Walls */
-    int pit_feat = FEAT_PIT;
-    switch (biome)
-    {
-        case BIOME_LAVA:
-            pit_feat = (rand_int(100) < 50) ? FEAT_SHAL_LAVA : FEAT_DEEP_LAVA;
-            break;
-        case BIOME_ICE:
-            pit_feat = FEAT_ICE;
-            break;
-        case BIOME_SWAMP:
-            {
-                int r = rand_int(3);
-                if (r == 0) pit_feat = FEAT_SWAMP;
-                else if (r == 1) pit_feat = FEAT_MUD;
-                else pit_feat = FEAT_SHAL_WATER;
-            }
-            break;
-        case BIOME_FUNGAL:
-            pit_feat = (rand_int(100) < 50) ? FEAT_GRASS : FEAT_SHRUB;
-            break;
-        case BIOME_STONE:
-        default:
-            {
-                int pit_type = rand_int(5);
-                if (pit_type == 1) pit_feat = FEAT_SWAMP;
-                if (pit_type == 2) pit_feat = FEAT_OIL;
-                if (pit_type == 3) pit_feat = FEAT_SHAL_WATER;
-                if (pit_type == 4) pit_feat = FEAT_SHAL_LAVA;
-            }
-            break;
-    }
+    int pit_feat = biome_pick_value(&bi->pit_fill);
 
     for (y = y1; y <= y2; y++) {
         for (x = x1; x <= x2; x++) {
@@ -5234,10 +5561,7 @@ static void build_sector_populated(int y0, int x0)
                     }
                 }
                 if (next_to_floor) {
-                    if (biome == BIOME_ICE)
-                        cave_feat[y][x] = FEAT_WALL_ICE;
-                    else
-                        cave_feat[y][x] = FEAT_WALL_OUTER;
+                    cave_feat[y][x] = bi->wall_outer;
                 }
             }
         }
@@ -5252,43 +5576,7 @@ static void build_sector_populated(int y0, int x0)
         /* Only place if it's currently empty floor */
         if (in_bounds(ty, tx) && cave_naked_bold(ty, tx) &&
             (cave_feat[ty][tx] == FEAT_FLOOR || cave_feat[ty][tx] == FEAT_ICE || cave_feat[ty][tx] == FEAT_GRASS)) {
-            int roll = rand_int(100);
-            switch (biome)
-            {
-                case BIOME_LAVA:
-                    if (roll < 30) cave_feat[ty][tx] = FEAT_RUBBLE;
-                    else if (roll < 60) cave_feat[ty][tx] = FEAT_BOULDER;
-                    else if (roll < 85) cave_feat[ty][tx] = FEAT_SHAL_LAVA;
-                    else cave_feat[ty][tx] = FEAT_FIRE;
-                    break;
-                case BIOME_ICE:
-                    if (roll < 30) cave_feat[ty][tx] = FEAT_ICE;
-                    else if (roll < 60) cave_feat[ty][tx] = FEAT_BOULDER;
-                    else if (roll < 80) cave_feat[ty][tx] = FEAT_STONE_PILLAR;
-                    else cave_feat[ty][tx] = FEAT_FOG;
-                    break;
-                case BIOME_SWAMP:
-                    if (roll < 35) cave_feat[ty][tx] = FEAT_SWAMP;
-                    else if (roll < 65) cave_feat[ty][tx] = FEAT_TREES;
-                    else if (roll < 85) cave_feat[ty][tx] = FEAT_MUD;
-                    else cave_feat[ty][tx] = FEAT_TALL_GRASS;
-                    break;
-                case BIOME_FUNGAL:
-                    if (roll < 35) cave_feat[ty][tx] = FEAT_GRASS;
-                    else if (roll < 60) cave_feat[ty][tx] = FEAT_SHRUB;
-                    else if (roll < 80) cave_feat[ty][tx] = FEAT_TALL_GRASS;
-                    else cave_feat[ty][tx] = FEAT_TREES;
-                    break;
-                case BIOME_STONE:
-                default:
-                    if (roll < 20) cave_feat[ty][tx] = FEAT_STONE_PILLAR;
-                    else if (roll < 40) cave_feat[ty][tx] = FEAT_RUBBLE;
-                    else if (roll < 60) cave_feat[ty][tx] = FEAT_TREES;
-                    else if (roll < 80) cave_feat[ty][tx] = FEAT_GRASS;
-                    else if (roll < 90) cave_feat[ty][tx] = FEAT_BOULDER;
-                    else cave_feat[ty][tx] = FEAT_TALL_GRASS;
-                    break;
-            }
+            cave_feat[ty][tx] = biome_pick_value(&bi->debris);
         }
     }
 
@@ -5315,7 +5603,7 @@ static void build_sector_cavern(int y0, int x0)
 	int y2 = (y0 + 2) * BLOCK_HGT - 1;
 	int x2 = (x0 + 2) * BLOCK_WID - 1;
 	int x, y, i;
-	int biome = dun->biome_map[y0][x0];
+	const biome_gen_data *bi = &biome_table[biome_clamp(dun->biome_map[y0][x0])];
 
 	/* Safety */
 	if (y2 >= DUNGEON_HGT) y2 = DUNGEON_HGT - 1;
@@ -5328,33 +5616,8 @@ static void build_sector_cavern(int y0, int x0)
 	bool grid[33][33];
 	bool next_grid[33][33];
 
-	int noise_density = 45;
-	int iterations = 4;
-
-	switch (biome)
-	{
-		case BIOME_LAVA:
-			noise_density = 38;
-			iterations = 3;
-			break;
-		case BIOME_ICE:
-			noise_density = 42;
-			iterations = 4;
-			break;
-		case BIOME_SWAMP:
-			noise_density = 48;
-			iterations = 4;
-			break;
-		case BIOME_FUNGAL:
-			noise_density = 52;
-			iterations = 5;
-			break;
-		case BIOME_STONE:
-		default:
-			noise_density = 45;
-			iterations = 4;
-			break;
-	}
+	int noise_density = bi->ca_noise;
+	int iterations = bi->ca_iterations;
 
 	/* Initialize grid with random noise + wall padding border */
 	for (y = 0; y < h + 2; y++)
@@ -5392,30 +5655,13 @@ static void build_sector_cavern(int y0, int x0)
 				bool is_wall = grid[y][x];
 				bool next_state = is_wall;
 
-				switch (biome)
-				{
-					case BIOME_LAVA:
-						if (is_wall) next_state = (walls >= 3 && walls <= 5);
-						else next_state = (walls == 5);
-						break;
-					case BIOME_ICE:
-						if (is_wall) next_state = (walls >= 4 && walls <= 6);
-						else next_state = (walls >= 5);
-						break;
-					case BIOME_SWAMP:
-						if (is_wall) next_state = (walls >= 3 && walls <= 7);
-						else next_state = (walls >= 5);
-						break;
-					case BIOME_FUNGAL:
-						if (is_wall) next_state = (walls >= 4);
-						else next_state = (walls >= 5);
-						break;
-					case BIOME_STONE:
-					default:
-						if (is_wall) next_state = (walls >= 4);
-						else next_state = (walls >= 5);
-						break;
-				}
+				if (is_wall)
+					next_state = (walls >= bi->ca_wall_min && walls <= bi->ca_wall_max);
+				else if (bi->ca_floor_exact)
+					next_state = (walls == bi->ca_floor_min);
+				else
+					next_state = (walls >= bi->ca_floor_min);
+
 				next_grid[y][x] = next_state;
 			}
 		}
@@ -5439,6 +5685,11 @@ static void build_sector_cavern(int y0, int x0)
 			int dx = x1 + x;
 			if (!in_bounds(dy, dx)) continue;
 
+			/* Leave vaults and pre-existing rooms intact -- the CA grid must
+			 * not erase special rooms (and their out-of-depth guardians). */
+			if (cave_info[dy][dx] & (CAVE_ICKY | CAVE_ROOM)) continue;
+			if (cave_m_idx[dy][dx] != 0) continue;      /* never fill over a monster */
+
 			if (!grid[y + 1][x + 1])
 			{
 				cave_feat[dy][dx] = FEAT_FLOOR;
@@ -5446,33 +5697,11 @@ static void build_sector_cavern(int y0, int x0)
 				set_elevation(dy, dx, ELEV_GROUND);
 
 				/* Biome floor styling */
-				int roll = rand_int(100);
-				switch (biome)
-				{
-					case BIOME_LAVA:
-						if (roll < 8) cave_feat[dy][dx] = FEAT_SHAL_LAVA;
-						else if (roll < 12) cave_feat[dy][dx] = FEAT_DEEP_LAVA;
-						break;
-					case BIOME_ICE:
-						if (roll < 12) cave_feat[dy][dx] = FEAT_ICE;
-						break;
-					case BIOME_SWAMP:
-						if (roll < 10) cave_feat[dy][dx] = FEAT_SWAMP;
-						else if (roll < 15) cave_feat[dy][dx] = FEAT_MUD;
-						else if (roll < 20) cave_feat[dy][dx] = FEAT_SHAL_WATER;
-						break;
-					case BIOME_FUNGAL:
-						if (roll < 12) cave_feat[dy][dx] = FEAT_GRASS;
-						else if (roll < 16) cave_feat[dy][dx] = FEAT_SHRUB;
-						break;
-				}
+				cave_feat[dy][dx] = biome_pick_value(&bi->cavern_fill);
 			}
 			else
 			{
-				if (biome == BIOME_ICE)
-					cave_feat[dy][dx] = FEAT_WALL_ICE;
-				else
-					cave_feat[dy][dx] = FEAT_WALL_INNER;
+				cave_feat[dy][dx] = bi->wall_inner;
 
 				set_elevation(dy, dx, ELEV_GROUND);
 			}
@@ -5495,25 +5724,7 @@ static void build_sector_cavern(int y0, int x0)
 		pillar_stamp.overwrite = FALSE;
 		pillar_stamp.circular = TRUE;
 
-		switch (biome)
-		{
-			case BIOME_ICE:
-				pillar_stamp.feat = FEAT_WALL_ICE;
-				break;
-			case BIOME_LAVA:
-				pillar_stamp.feat = (rand_int(100) < 50) ? FEAT_DEEP_LAVA : FEAT_WALL_INNER;
-				break;
-			case BIOME_SWAMP:
-				pillar_stamp.feat = (rand_int(100) < 50) ? FEAT_TREES : FEAT_WALL_INNER;
-				break;
-			case BIOME_FUNGAL:
-				pillar_stamp.feat = (rand_int(100) < 50) ? FEAT_TREES : FEAT_SHRUB;
-				break;
-			case BIOME_STONE:
-			default:
-				pillar_stamp.feat = FEAT_WALL_INNER;
-				break;
-		}
+		pillar_stamp.feat = biome_pick_value(&bi->pillar);
 		universal_stamp(ty, tx, pillar_stamp);
 	}
 	ensure_safe_connectivity(y1, x1, y2, x2);
@@ -5590,8 +5801,11 @@ static void ensure_safe_connectivity(int y1, int x1, int y2, int x2)
 		{
 			int cy = h / 2;
 			int cx = w / 2;
-			cave_feat[y1+cy][x1+cx] = FEAT_FLOOR;
-			cave_info[y1+cy][x1+cx] |= CAVE_ROOM;
+			if (!(cave_info[y1+cy][x1+cx] & CAVE_ICKY))
+			{
+				cave_feat[y1+cy][x1+cx] = FEAT_FLOOR;
+				cave_info[y1+cy][x1+cx] |= CAVE_ROOM;
+			}
 			continue;
 		}
 
@@ -5629,7 +5843,12 @@ static void ensure_safe_connectivity(int y1, int x1, int y2, int x2)
 					if (cy < py2) cy++; else if (cy > py2) cy--;
 					if (cx < px2) cx++; else if (cx > px2) cx--;
 					int f = cave_feat[y1+cy][x1+cx];
+					/* Never bridge through vault walls -- special rooms must
+					 * stay sealed so their out-of-depth guardians stay put. */
+					if (cave_info[y1+cy][x1+cx] & CAVE_ICKY) continue;
 					if (f == FEAT_WALL_INNER || f == FEAT_WALL_ICE || f == FEAT_WALL_OUTER || f == FEAT_WALL_EXTRA || f == FEAT_WALL_SOLID) {
+						/* Dug passages are flat ground. */
+						set_elevation(y1+cy, x1+cx, ELEV_GROUND);
 						cave_feat[y1+cy][x1+cx] = FEAT_FLOOR;
 						cave_info[y1+cy][x1+cx] |= CAVE_ROOM;
 					} else if (f == FEAT_DEEP_LAVA) {
@@ -5731,6 +5950,10 @@ static void ensure_connectivity(int y1, int x1, int y2, int x2)
 				while (cy != py2 || cx != px2) {
 					if (cy < py2) cy++; else if (cy > py2) cy--;
 					if (cx < px2) cx++; else if (cx > px2) cx--;
+					/* Never bridge through vault walls. */
+					if (cave_info[y1+cy][x1+cx] & CAVE_ICKY) continue;
+					/* Dug passages are flat ground. */
+					set_elevation(y1+cy, x1+cx, ELEV_GROUND);
 					cave_feat[y1+cy][x1+cx] = FEAT_FLOOR;
 				}
 			} else {
@@ -5751,7 +5974,7 @@ static void build_sector_plaza(int y0, int x0)
 	int y2 = (y0 + 2) * BLOCK_HGT - 1;
 	int x2 = (x0 + 2) * BLOCK_WID - 1;
 	int x, y, i;
-	int hazard_type;
+	const biome_gen_data *bi = &biome_table[biome_clamp(dun->biome_map[y0][x0])];
 
 	/* Safety */
 	if (y2 >= DUNGEON_HGT) y2 = DUNGEON_HGT - 1;
@@ -5762,20 +5985,20 @@ static void build_sector_plaza(int y0, int x0)
 	{
 		for (x = x1; x <= x2; x++)
 		{
+			if (cave_m_idx[y][x] != 0) continue; /* never fill over a monster */
 			cave_feat[y][x] = FEAT_FLOOR;
+			set_elevation(y, x, ELEV_GROUND);
 			cave_info[y][x] |= CAVE_ROOM;
 		}
 	}
 
-	/* Select Hazard */
-	switch (rand_int(3))
-	{
-		case 0: hazard_type = FEAT_SHAL_LAVA; break;
-		case 1: hazard_type = FEAT_ACID; break;
-		default: hazard_type = FEAT_ICE; break;
-	}
+	/* Select Hazard (biome-themed channel, Option 2b) */
+	int hazard_type = biome_pick_value(&bi->plaza_stream);
 
-	/* Generate Streams (1-3) */
+	/* Generate Rivers (1-3): meandering, variable-width hazard channels.
+	 * Each river flows from one plaza edge to the opposite edge, following
+	 * an irregular compound-sine meander (like a real river) whose width
+	 * swells at the apex of bends and narrows on the straights. */
 	int num_streams = 1 + rand_int(3);
 	for (i = 0; i < num_streams; i++)
 	{
@@ -5789,30 +6012,84 @@ static void build_sector_plaza(int y0, int x0)
 			ey = rand_range(y1 + 1, y2 - 1); ex = x2 - 1;
 		}
 
-		/* Drunken walk from start to end */
-		int cy = sy;
-		int cx = sx;
-		int loop_safe = 0;
-		while ((cy != ey || cx != ex) && loop_safe++ < 1000)
+		/* Direct course from source to mouth */
+		double ddx = (double)(ex - sx);
+		double ddy = (double)(ey - sy);
+		int steps = MAX(ABS(ex - sx), ABS(ey - sy));
+		if (steps < 1) steps = 1;
+		double len = (double)steps;
+
+		/* Unit vector perpendicular to the direct course (meander sway) */
+		double perp_x = -ddy / len;
+		double perp_y = ddx / len;
+
+		/* Irregular meander: two sine waves of different frequency/phase */
+		int waves = rand_range(1, 2);
+		double phase1 = (double)rand_int(6283) / 1000.0;
+		double phase2 = (double)rand_int(6283) / 1000.0;
+		double amp1 = 1.5 + (double)rand_int(16) / 10.0; /* 1.5..3.0 tiles */
+		double amp2 = amp1 * 0.4; /* Compound ripple */
+
+		/* Width: wide at bends, narrow on the straights */
+		int width_amp = rand_range(1, 2);
+		int pool_timer = 0;
+		int hw = 1;
+		int t, s;
+
+		for (t = 0; t <= steps; t++)
 		{
-			cave_feat[cy][cx] = hazard_type;
+			double u = (double)t / len;
+			double meander = sin(2.0 * 3.14159265 * waves * u + phase1);
 
-			/* Move towards end */
-			int dy = (ey > cy) ? 1 : ((ey < cy) ? -1 : 0);
-			int dx = (ex > cx) ? 1 : ((ex < cx) ? -1 : 0);
-
-			/* Randomize */
-			if (rand_int(100) < 30) {
-				dy = rand_range(-1, 1);
-				dx = rand_range(-1, 1);
+			/* Occasionally dig a pool at a big bend */
+			if (pool_timer > 0) pool_timer--;
+			hw = 1 + (int)(width_amp * fabs(meander));
+			if ((pool_timer == 0) && (fabs(meander) > 0.75) && (rand_int(100) < 15))
+			{
+				hw += 1;
+				pool_timer = rand_range(2, 4);
 			}
+			if (hw > 3) hw = 3;
 
-			int ny = cy + dy;
-			int nx = cx + dx;
+			/* Sub-sample the path so fast meanders never leave gaps */
+			for (s = 0; s < 4; s++)
+			{
+				double uu = (double)(t + s * 0.25) / len;
+				int cx, cy, wy, wx;
 
-			if (ny >= y1 && ny <= y2 && nx >= x1 && nx <= x2) {
-				cy = ny;
-				cx = nx;
+				if (uu > 1.0) break;
+
+				/* Meander offset, tapered to zero at both banks */
+				double m1 = sin(2.0 * 3.14159265 * waves * uu + phase1);
+				double m2 = sin(2.0 * 3.14159265 * waves * 2.3 * uu + phase2);
+				double off = (amp1 * m1 + amp2 * m2) * sin(3.14159265 * uu);
+
+				cx = (int)(sx + ddx * uu + perp_x * off + 0.5);
+				cy = (int)(sy + ddy * uu + perp_y * off + 0.5);
+
+				/* Keep the river inside the plaza */
+				if (cx < x1 + 1) cx = x1 + 1;
+				if (cx > x2 - 1) cx = x2 - 1;
+				if (cy < y1 + 1) cy = y1 + 1;
+				if (cy > y2 - 1) cy = y2 - 1;
+
+				/* Paint a rounded cross-section (diamond) of the current width */
+				for (wy = -hw; wy <= hw; wy++)
+				{
+					for (wx = -hw; wx <= hw; wx++)
+					{
+						int ty = cy + wy;
+						int tx = cx + wx;
+
+						if (ABS(wy) + ABS(wx) > hw) continue;
+						if (ty < y1 || ty > y2 || tx < x1 || tx > x2) continue;
+						/* Never paint the river over a monster (guards, folly
+						 * vaults and ambushes are placed before sectors and would
+						 * instantly die or get stuck in the hazard). */
+						if (cave_m_idx[ty][tx] != 0) continue;
+						cave_feat[ty][tx] = hazard_type;
+					}
+				}
 			}
 		}
 	}
@@ -5827,17 +6104,18 @@ static void build_sector_plaza(int y0, int x0)
     detail_stamp.circular = TRUE;
 
     for (i = 0; i < 4; i++) {
-        detail_stamp.feat = (rand_int(2) == 0) ? FEAT_RUBBLE : FEAT_GRASS;
+        detail_stamp.feat = biome_pick_value(&bi->plaza_detail);
         int ty = rand_range(y1 + 3, y2 - 3);
         int tx = rand_range(x1 + 3, x2 - 3);
         universal_stamp(ty, tx, detail_stamp);
     }
 
-	/* Force Random Bridges (to ensure multiplicity) */
+	/* Force Random Bridges (to ensure multiplicity).
+	 * A bit wider than before so they comfortably span the new rivers. */
     stamp_type bridge_stamp;
     bridge_stamp.feat = FEAT_FLOOR;
     bridge_stamp.elev = ELEV_GROUND;
-    bridge_stamp.radius = 1;
+    bridge_stamp.radius = 2;
     bridge_stamp.threshold = 100; /* 100% chance */
     bridge_stamp.roughness = 0;
     bridge_stamp.overwrite = TRUE;
@@ -5867,6 +6145,7 @@ static void build_sector_shifting_maze(int y0, int x0)
     int y2 = (y0 + 2) * BLOCK_HGT - 1;
     int x2 = (x0 + 2) * BLOCK_WID - 1;
     int x, y, i;
+    const biome_gen_data *bi = &biome_table[biome_clamp(dun->biome_map[y0][x0])];
 
     int cy = (y1 + y2) / 2;
     int cx = (x1 + x2) / 2;
@@ -5876,7 +6155,11 @@ static void build_sector_shifting_maze(int y0, int x0)
         for (x = x1; x <= x2; x++) {
             if (!in_bounds(y, x)) continue;
             if (cave_info[y][x] & CAVE_ROOM) continue;
+            if (cave_m_idx[y][x] != 0) continue;
             cave_feat[y][x] = FEAT_FLOOR;
+            /* The maze is ground-level terrain -- flatten any elevated
+             * tiles that bled in from neighboring sector stamps. */
+            set_elevation(y, x, ELEV_GROUND);
             cave_info[y][x] |= CAVE_ROOM;
         }
     }
@@ -5905,12 +6188,27 @@ static void build_sector_shifting_maze(int y0, int x0)
         for (y = y1; y <= y2; y++) {
             for (x = x1; x <= x2; x++) {
                 if (cave_feat[y][x] == FEAT_WALL_EXTRA
+                    && !(cave_info[y][x] & CAVE_ICKY)
                     && count < max_active
                     && rand_int(3) == 0) {
                     cave_info[y][x] |= CAVE_ACTIVE;
                     count++;
                 }
             }
+        }
+    }
+
+    /* Biome floor styling (Option 2b): tint the maze floor.  Deep hazards
+       are skipped so the maze's plain floor-based connectivity pass never
+       sees impassable tiles. */
+    for (y = y1; y <= y2; y++) {
+        for (x = x1; x <= x2; x++) {
+            if (!in_bounds(y, x)) continue;
+            if (cave_feat[y][x] != FEAT_FLOOR) continue;
+            if (cave_m_idx[y][x] != 0) continue; /* don't tint a monster's tile */
+            byte feat = biome_pick_value(&bi->floor_fill);
+            if (feat != FEAT_DEEP_LAVA && feat != FEAT_DEEP_WATER)
+                cave_feat[y][x] = feat;
         }
     }
 
@@ -5947,7 +6245,7 @@ static void force_ca_path(bool ca_grid[22][22], int r_start, int c_start)
 /*
  * Recursive helper to carve the Dark Maze inside the CA cavern floor
  */
-static void carve_maze_dark(int y, int x, int y1, int x1, int y2, int x2, bool ca_grid[22][22])
+static void carve_maze_dark(int y, int x, int y1, int x1, int y2, int x2, bool ca_grid[22][22], byte wall_feat)
 {
     int i, d;
     int dirs[4] = { 0, 1, 2, 3 };
@@ -5975,13 +6273,15 @@ static void carve_maze_dark(int y, int x, int y1, int x1, int y2, int x2, bool c
 
         /* Check bounds and ensure we only carve into un-carved Dark Maze walls inside the CA floor */
         if (ny > y1 && ny < y2 && nx > x1 && nx < x2 && 
-            cave_feat[ny][nx] == FEAT_WALL_INNER &&
+            cave_feat[ny][nx] == wall_feat &&
             cave_sector[ny][nx] == SECTOR_DARK &&
             !ca_grid[ny - y1][nx - x1])
         {
             cave_feat[ny][nx] = FEAT_FLOOR;
+            set_elevation(ny, nx, ELEV_GROUND);
             cave_feat[y + dy / 2][x + dx / 2] = FEAT_FLOOR;
-            carve_maze_dark(ny, nx, y1, x1, y2, x2, ca_grid);
+            set_elevation(y + dy / 2, x + dx / 2, ELEV_GROUND);
+            carve_maze_dark(ny, nx, y1, x1, y2, x2, ca_grid, wall_feat);
         }
     }
 }
@@ -6018,6 +6318,7 @@ static void build_sector_dark(int y0, int x0)
     int qy[500], qx[500], qh, qt;
     int comp[22][22];
     int comp_count, best_comp, best_size, size;
+    const biome_gen_data *bi = &biome_table[biome_clamp(dun->biome_map[y0][x0])];
 
     /* 1. Generate a rounded, irregular boundary mask like cavern sectors.
      *    Start from a noisy circle/ellipse and let the CA smooth it into
@@ -6220,12 +6521,17 @@ static void build_sector_dark(int y0, int x0)
         {
             if (!in_bounds(y, x)) continue;
 
+            /* Never bury an existing vault or room under the dark maze --
+             * their walls and occupants (e.g. guard posts) must stay intact. */
+            if (cave_info[y][x] & (CAVE_ICKY | CAVE_ROOM)) continue;
+            if (cave_m_idx[y][x] != 0) continue;        /* never fill over a monster */
+
             r = y - y1;
             c = x - x1;
 
             if (mask[r][c])
             {
-                cave_feat[y][x] = FEAT_WALL_INNER;
+                cave_feat[y][x] = bi->wall_inner;
                 cave_info[y][x] |= CAVE_ROOM;
                 cave_info[y][x] &= ~(CAVE_GLOW | CAVE_MARK);
                 cave_sector[y][x] = SECTOR_DARK;
@@ -6302,10 +6608,12 @@ static void build_sector_dark(int y0, int x0)
         /* Carve the access point into the maze and connect it to the centre */
         ca_grid[ar][ac] = FALSE;
         cave_feat[y1 + ar][x1 + ac] = FEAT_FLOOR;
+        set_elevation(y1 + ar, x1 + ac, ELEV_GROUND);
         force_ca_path(ca_grid, ar, ac);
 
         /* Carve one tile outside the organic boundary so the access reaches the dungeon */
         cave_feat[y1 + out_r][x1 + out_c] = FEAT_FLOOR;
+        set_elevation(y1 + out_r, x1 + out_c, ELEV_GROUND);
         cave_info[y1 + out_r][x1 + out_c] |= CAVE_ROOM;
         cave_info[y1 + out_r][x1 + out_c] &= ~(CAVE_GLOW | CAVE_MARK);
 
@@ -6338,6 +6646,7 @@ static void build_sector_dark(int y0, int x0)
             if (!mask[ar][ac]) continue;
             ca_grid[ar][ac] = FALSE;
             cave_feat[y1 + ar][x1 + ac] = FEAT_FLOOR;
+            set_elevation(y1 + ar, x1 + ac, ELEV_GROUND);
             force_ca_path(ca_grid, ar, ac);
             access_placed++;
         }
@@ -6345,7 +6654,20 @@ static void build_sector_dark(int y0, int x0)
 
     /* 5. Carve the maze from the centre */
     cave_feat[y1 + h / 2][x1 + w / 2] = FEAT_FLOOR;
-    carve_maze_dark(y1 + h / 2, x1 + w / 2, y1, x1, y2, x2, ca_grid);
+    set_elevation(y1 + h / 2, x1 + w / 2, ELEV_GROUND);
+    carve_maze_dark(y1 + h / 2, x1 + w / 2, y1, x1, y2, x2, ca_grid, bi->wall_inner);
+
+    /* 5.5 Biome floor styling (Option 2b): tint the dark maze floor.
+       Deep hazards are safe here because ensure_safe_connectivity below
+       bridges around impassable tiles. */
+    for (y = y1; y <= y2; y++) {
+        for (x = x1; x <= x2; x++) {
+            if (!in_bounds(y, x)) continue;
+            if (cave_feat[y][x] != FEAT_FLOOR) continue;
+            if (cave_m_idx[y][x] != 0) continue; /* don't tint a monster's tile */
+            cave_feat[y][x] = biome_pick_value(&bi->cavern_fill);
+        }
+    }
 
     /* 6. Ensure every floor tile in the sector is reachable */
     ensure_safe_connectivity(y1, x1, y2, x2);
@@ -6629,6 +6951,151 @@ static void populate_features(void)
 	}
 }
 
+
+/*
+ * Choose the mirror wall feature for a wall tile based on the local floor
+ * layout.  Mirrors are ordinary walls for movement/LOS, but beams and bolts
+ * ricochet off them (see project_bolt_beam_ball_aux() in spells1.c).
+ *
+ *   - end/side wall of an east-west corridor run   -> '|'  (reflects horizontal)
+ *   - end/side wall of a north-south corridor run  -> '-'  (reflects vertical)
+ *   - corners / bends / open walls                 -> '/' or '\\' (diagonal)
+ *
+ * Returns 0 if the tile has no adjacent floor (not a usable wall).
+ */
+static int mirror_type_for_wall(int y, int x)
+{
+	bool fe, fw, fn, fs;
+
+	fe = in_bounds(y, x + 1) && cave_floor_bold(y, x + 1);
+	fw = in_bounds(y, x - 1) && cave_floor_bold(y, x - 1);
+	fn = in_bounds(y - 1, x) && cave_floor_bold(y - 1, x);
+	fs = in_bounds(y + 1, x) && cave_floor_bold(y + 1, x);
+
+	/* Straight east-west run: floor only on the east/west sides */
+	if ((fe || fw) && !fn && !fs)
+		return FEAT_WALL_MIRROR_V;
+
+	/* Straight north-south run: floor only on the north/south sides */
+	if ((fn || fs) && !fe && !fw)
+		return FEAT_WALL_MIRROR_H;
+
+	/* Corners, bends and open (cavern) walls get a diagonal mirror */
+	if (fe || fw || fn || fs)
+		return (rand_int(2)) ? FEAT_WALL_MIRROR_DA : FEAT_WALL_MIRROR_DB;
+
+	/* Diagonal-only adjacency (e.g. wall nib at a corridor bend) */
+	if ((in_bounds(y - 1, x + 1) && cave_floor_bold(y - 1, x + 1)) ||
+	    (in_bounds(y + 1, x + 1) && cave_floor_bold(y + 1, x + 1)) ||
+	    (in_bounds(y + 1, x - 1) && cave_floor_bold(y + 1, x - 1)) ||
+	    (in_bounds(y - 1, x - 1) && cave_floor_bold(y - 1, x - 1)))
+		return (rand_int(2)) ? FEAT_WALL_MIRROR_DA : FEAT_WALL_MIRROR_DB;
+
+	return 0;
+}
+
+
+/*
+ * Place reflective mirror walls in the dungeon.
+ *
+ * Mirrors make spells/projectiles ricochet, which is most effective in
+ * corridors and a genuine hazard in open caverns (your own bolt can come
+ * back at you).  Most mirrors go on corridor walls; a few go on room /
+ * cavern perimeter walls.  Vaults, sanctums and the shifting/dark mazes
+ * are left untouched.
+ */
+static void place_mirror_walls(void)
+{
+	int attempts;
+	int y, x, feat;
+
+	/* Corridor mirrors (the main show) */
+	for (attempts = 0; attempts < 90; attempts++)
+	{
+		y = rand_range(1, DUNGEON_HGT - 2);
+		x = rand_range(1, DUNGEON_WID - 2);
+		feat = cave_feat[y][x];
+
+		/* Regular granite wall only */
+		if (feat < FEAT_WALL_EXTRA || feat > FEAT_WALL_SOLID) continue;
+
+		/* Never inside a vault/sanctum or the shifting/dark mazes */
+		if (cave_info[y][x] & CAVE_ICKY) continue;
+		if (cave_sector[y][x] == SECTOR_DARK ||
+		    cave_sector[y][x] == SECTOR_SHIFTING) continue;
+
+		/* Must sit next to a corridor floor (not a room interior) */
+		{
+			bool corridor = FALSE;
+			int dy, dx;
+			for (dy = -1; dy <= 1 && !corridor; dy++)
+			{
+				for (dx = -1; dx <= 1; dx++)
+				{
+					int ny = y + dy, nx = x + dx;
+					if (dy == 0 && dx == 0) continue;
+					if (!in_bounds(ny, nx)) continue;
+					if (cave_floor_bold(ny, nx) &&
+					    !(cave_info[ny][nx] & CAVE_ROOM))
+					{
+						corridor = TRUE;
+						break;
+					}
+				}
+			}
+			if (!corridor) continue;
+		}
+
+		/* Orient the mirror to the local corridor axis */
+		feat = mirror_type_for_wall(y, x);
+		if (!feat) continue;
+
+		cave_set_feat(y, x, feat);
+	}
+
+	/* A few mirrors on room / cavern perimeter walls */
+	for (attempts = 0; attempts < 40; attempts++)
+	{
+		y = rand_range(1, DUNGEON_HGT - 2);
+		x = rand_range(1, DUNGEON_WID - 2);
+		feat = cave_feat[y][x];
+
+		/* Regular granite wall only */
+		if (feat < FEAT_WALL_EXTRA || feat > FEAT_WALL_SOLID) continue;
+		if (cave_info[y][x] & CAVE_ICKY) continue;
+		if (cave_sector[y][x] == SECTOR_DARK ||
+		    cave_sector[y][x] == SECTOR_SHIFTING) continue;
+
+		/* Must sit next to a room (cavern) floor */
+		{
+			bool room = FALSE;
+			int dy, dx;
+			for (dy = -1; dy <= 1 && !room; dy++)
+			{
+				for (dx = -1; dx <= 1; dx++)
+				{
+					int ny = y + dy, nx = x + dx;
+					if (dy == 0 && dx == 0) continue;
+					if (!in_bounds(ny, nx)) continue;
+					if (cave_floor_bold(ny, nx) &&
+					    (cave_info[ny][nx] & CAVE_ROOM))
+					{
+						room = TRUE;
+						break;
+					}
+				}
+			}
+			if (!room) continue;
+		}
+
+		feat = mirror_type_for_wall(y, x);
+		if (!feat) continue;
+
+		cave_set_feat(y, x, feat);
+	}
+}
+
+
 /*
  * Build a Hill Sector with ramps and paths
  */
@@ -6656,6 +7123,10 @@ static void jitter_sector_boundaries(void)
 		{
 			if (cave_feat[y][x] < FEAT_WALL_EXTRA) continue;
 			if (cave_feat[y][x] > FEAT_WALL_SOLID) continue;
+
+			/* Never jitter vault walls open -- special rooms may hold out-of-depth
+			 * guardians that must stay contained behind their intended walls. */
+			if (cave_info[y][x] & CAVE_ICKY) continue;
 
 			bool is_boundary = FALSE;
 			int sect = cave_sector[y][x];
@@ -6697,7 +7168,7 @@ static void jitter_sector_boundaries(void)
 									int nnx = nx + ddx_ddd[ndir];
 									if (in_bounds(nny, nnx) && cave_feat[nny][nnx] == FEAT_FLOOR) floor_neighbors++;
 								}
-								if (floor_neighbors >= 5)
+								if (floor_neighbors >= 5 && cave_m_idx[ny][nx] == 0)
 								{
 									cave_feat[ny][nx] = FEAT_WALL_INNER;
 									cave_info[ny][nx] &= ~CAVE_ROOM;
@@ -6746,9 +7217,14 @@ static void smooth_caverns(void)
 				/* Do not overwrite permanent features or stairs/doors */
 				if (cave_feat[y][x] >= FEAT_PERM_EXTRA || cave_feat[y][x] == FEAT_LESS || cave_feat[y][x] == FEAT_MORE || (cave_feat[y][x] >= FEAT_DOOR_HEAD && cave_feat[y][x] <= FEAT_DOOR_TAIL)) continue;
 
+				/* Do not smooth vault walls away (vaults may hold out-of-depth
+				 * monsters that must not be released by the CA pass). */
+				if (cave_info[y][x] & CAVE_ICKY) continue;
+
 				int floor_count = 0;
 				int wall_count = 0;
 				int biome = cave_biome[y][x];
+				const biome_gen_data *bi = &biome_table[biome_clamp(biome)];
 
 				for (dir = 0; dir < 8; dir++)
 				{
@@ -6774,35 +7250,18 @@ static void smooth_caverns(void)
 				/* Total neighbors including self */
 				int walls = wall_count + (is_wall ? 1 : 0);
 
-				switch (biome)
-				{
-					case BIOME_LAVA:
-						if (is_wall) next_state = (walls >= 3 && walls <= 5);
-						else next_state = (walls == 5);
-						break;
-					case BIOME_ICE:
-						if (is_wall) next_state = (walls >= 4 && walls <= 6);
-						else next_state = (walls >= 5);
-						break;
-					case BIOME_SWAMP:
-						if (is_wall) next_state = (walls >= 3 && walls <= 7);
-						else next_state = (walls >= 5);
-						break;
-					case BIOME_FUNGAL:
-						if (is_wall) next_state = (walls >= 4);
-						else next_state = (walls >= 5);
-						break;
-					case BIOME_STONE:
-					default:
-						if (is_wall) next_state = (walls >= 4);
-						else next_state = (walls >= 5);
-						break;
-				}
+				if (is_wall)
+					next_state = (walls >= bi->ca_wall_min && walls <= bi->ca_wall_max);
+				else if (bi->ca_floor_exact)
+					next_state = (walls == bi->ca_floor_min);
+				else
+					next_state = (walls >= bi->ca_floor_min);
 
 				if (is_wall && !next_state)
 				{
 					/* Turn to floor (avoiding overwriting permanent or solid walls if they were excluded) */
-					if (cave_feat[y][x] <= FEAT_WALL_SOLID || cave_feat[y][x] == FEAT_WALL_ICE)
+					if ((cave_feat[y][x] <= FEAT_WALL_SOLID || cave_feat[y][x] == FEAT_WALL_ICE) &&
+						cave_m_idx[y][x] == 0)
 					{
 						cave_feat[y][x] = FEAT_FLOOR;
 						cave_info[y][x] |= CAVE_ROOM;
@@ -6810,12 +7269,12 @@ static void smooth_caverns(void)
 				}
 				else if (!is_wall && next_state)
 				{
-					/* Turn to wall */
-					if (biome == BIOME_ICE)
-						cave_feat[y][x] = FEAT_WALL_ICE;
-					else
-						cave_feat[y][x] = FEAT_WALL_INNER;
-					cave_info[y][x] &= ~CAVE_ROOM;
+					/* Turn to wall -- never bury a monster */
+					if (cave_m_idx[y][x] == 0)
+					{
+						cave_feat[y][x] = bi->wall_inner;
+						cave_info[y][x] &= ~CAVE_ROOM;
+					}
 				}
 			}
 		}
@@ -7100,25 +7559,7 @@ static void cave_gen(void)
 	{
 		for (x = 0; x < dun->col_rooms; x += 2)
 		{
-			int sect_type = SECTOR_RUINS;
-			int roll = rand_int(100);
-
-			/* Redistributed probabilities */
-			if (roll < 15) sect_type = SECTOR_PLAZA;
-			else if (roll < 40) sect_type = SECTOR_RUINS;      /* +10% Ruins (25%) */
-			else if (roll < 55) sect_type = SECTOR_DARK;       /* 15% Dark */
-			else if (roll < 65) sect_type = SECTOR_SHIFTING;   /* 10% Shifting */
-			else if (roll < 75) sect_type = SECTOR_HILL;       /* 10% Hill */
-			else if (roll < 80) sect_type = SECTOR_PIT;        /* 5% Pit */
-			else sect_type = SECTOR_CAVERN;                    /* 20% Cavern */
-
-			/* Assign to all blocks in the 2x2 sector group */
-			dun->sector_map[y][x] = sect_type;
-			if (y + 1 < dun->row_rooms) dun->sector_map[y+1][x] = sect_type;
-			if (x + 1 < dun->col_rooms) dun->sector_map[y][x+1] = sect_type;
-			if (y + 1 < dun->row_rooms && x + 1 < dun->col_rooms) dun->sector_map[y+1][x+1] = sect_type;
-
-			/* Determine biome type (Clustered using neighbor inheritance) */
+			/* Determine biome type first (Clustered using neighbor inheritance) */
 			int biome_type = BIOME_STONE;
 			if (p_ptr->depth > 1)
 			{
@@ -7146,6 +7587,16 @@ static void cave_gen(void)
 			if (y + 1 < dun->row_rooms) dun->biome_map[y+1][x] = biome_type;
 			if (x + 1 < dun->col_rooms) dun->biome_map[y][x+1] = biome_type;
 			if (y + 1 < dun->row_rooms && x + 1 < dun->col_rooms) dun->biome_map[y+1][x+1] = biome_type;
+
+			/* Choose sector type, biased by biome (Option 2a) */
+			const biome_gen_data *bi = &biome_table[biome_clamp(biome_type)];
+			int sect_type = biome_pick_value(&bi->sector_roll);
+
+			/* Assign to all blocks in the 2x2 sector group */
+			dun->sector_map[y][x] = sect_type;
+			if (y + 1 < dun->row_rooms) dun->sector_map[y+1][x] = sect_type;
+			if (x + 1 < dun->col_rooms) dun->sector_map[y][x+1] = sect_type;
+			if (y + 1 < dun->row_rooms && x + 1 < dun->col_rooms) dun->sector_map[y+1][x+1] = sect_type;
 		}
 	}
 
@@ -7385,38 +7836,29 @@ static void cave_gen(void)
 	if ((p_ptr->depth <= 2) && (randint(20) > 15))
 		for (i = 0; i < randint(DUN_STR_QUA); i++)
 			build_streamer2(FEAT_TREES, 1);
-	/* Pass 1: Water (Shallow and Deep) */
-	for (i = 0; i < 2; i++) {
-		if (p_ptr->depth <= 19 && rand_int(100) < 40) {
-			build_streamer2(FEAT_SHAL_WATER, 0);
-			/* 25% chance to add a deep vein alongside the shallow */
-			if (rand_int(100) < 25) build_streamer2(FEAT_DEEP_WATER, 1);
-		}
-	}
-
-	/* Pass 2: Lava (Shallow and Deep) */
-	for (i = 0; i < 2; i++) {
-		if (p_ptr->depth > 19 && rand_int(100) < 40) {
-			build_streamer2(FEAT_SHAL_LAVA, 0);
-			/* 25% chance for a deep lava vein */
-			if (rand_int(100) < 25) build_streamer2(FEAT_DEEP_LAVA, 1);
-		}
-	}
-
-	/* Pass 3: Chaos Fog */
-	for (i = 0; i < 2; i++) {
-		if (rand_int(100) < 30) {
-			build_streamer2(FEAT_CHAOS_FOG, 1);
-		}
-	}
-
-	for (i = 0; i < 6; i++)
+	/* Biome-themed streamers (Option 3): the level's dominant biome
+	 * ("mood") decides which streams appear.  Stone keeps the classic
+	 * depth-gated mix; lava/ice/swamp/fungal levels lean into their own
+	 * terrain.  Each entry is an independent streamer roll. */
 	{
-		if (rand_int(100) < 70) build_streamer2(FEAT_OIL, 0);
-		if (rand_int(100) < 70) build_streamer2(FEAT_ICE, 0);
-		if (rand_int(100) < 70) build_streamer2(FEAT_ACID, 0);
-		if (rand_int(100) < 30) build_streamer2(FEAT_SHAL_WATER, 0);
-		if (rand_int(100) < 30) build_streamer2(FEAT_SHAL_LAVA, 0);
+		const biome_gen_data *mood_bi = &biome_table[level_biome_mood()];
+		const biome_stream_table *st = &mood_bi->streamer;
+		int e, pass;
+
+		for (e = 0; e < st->count; e++)
+		{
+			const biome_stream_entry *entry = &st->entry[e];
+
+			/* Depth gate */
+			if (p_ptr->depth < entry->min_depth) continue;
+			if (p_ptr->depth > entry->max_depth) continue;
+
+			for (pass = 0; pass < entry->passes; pass++)
+			{
+				if (rand_int(100) < entry->chance)
+					build_streamer2(entry->feat, entry->killwall);
+			}
+		}
 	}
 
 	/* Place 1 down stairs per sector (approx 420 total) */
@@ -7503,6 +7945,11 @@ static void cave_gen(void)
 	{
 		i = i * 2;
 	}
+
+	/* Place biome-affiliated residents in each non-stone sector (Option 4).
+	 * The main pass below stays unfiltered so levels keep their variety;
+	 * this injects a few themed monsters per biome sector. */
+	place_biome_residents();
 
 	/* Put some monsters in the dungeon */
 	for (; i > 0; i--)
@@ -7603,6 +8050,9 @@ static void cave_gen(void)
     populate_cover_features();
 	scatter_ambient_detail();
 
+	/* Reflective mirror walls (beams/bolts ricochet off them) */
+	place_mirror_walls();
+
 	/* Do not light floors inside rooms. */
 	/* Floors outside rooms or walls are lit. */
 
@@ -7620,6 +8070,620 @@ static void cave_gen(void)
 			}
 		}
 	}
+
+	free(dun_body);
+	dun = NULL;
+}
+
+
+/*
+ * Compact 100x100 "relief" layouts.
+ *
+ * These carve a small playable region in the middle of the normal map and
+ * leave everything outside it as solid rock, giving the player a short,
+ * focused level after a run of full-sized ones.  generate_cave() rolls for
+ * one of them via DUN_SMALL_LEVEL.
+ */
+#define SMALL_LEVEL_SIZE 100
+
+/*
+ * Shared start-up for the compact layouts: allocate the dungeon scratch
+ * data, point the global `dun` at it, and clear per-tile state that the
+ * normal cave_gen() would otherwise leave stale from the previous level.
+ */
+static dun_data *small_level_begin(void)
+{
+	int y, x;
+	dun_data *dun_body = malloc(sizeof(dun_data));
+
+	if (!dun_body) return NULL;
+
+	dun = dun_body;
+	dun->row_rooms = DUNGEON_HGT / BLOCK_HGT;
+	dun->col_rooms = DUNGEON_WID / BLOCK_WID;
+	dun->crowded = FALSE;
+	dun->cent_n = 0;
+
+	/* Every tile on these layouts is flat ground. */
+	init_elevation();
+
+	/* Scrub sector/biome maps so a previous level can't bleed through. */
+	for (y = 0; y < DUNGEON_HGT; y++)
+	{
+		for (x = 0; x < DUNGEON_WID; x++)
+		{
+			cave_sector[y][x] = SECTOR_RUINS;
+			cave_biome[y][x] = BIOME_STONE;
+		}
+	}
+
+	return dun_body;
+}
+
+
+/*
+ * Shared finish for the compact layouts.  Finds the up staircase, places
+ * the player, and sprinkles monsters, items and small gold.
+ */
+static void small_level_finish(void)
+{
+	int y, x, i, k;
+	bool found_start = FALSE;
+	int start_feat = (!p_ptr->depth) ? FEAT_MORE : FEAT_LESS;
+
+	if (!p_ptr->depth && p_ptr->inside_special == SPECIAL_WILD) start_feat = FEAT_SHAFT;
+
+	/* Anchor loot generation at the up staircase. */
+	for (y = 0; y < DUNGEON_HGT && !found_start; y++)
+	{
+		for (x = 0; x < DUNGEON_WID; x++)
+		{
+			if (cave_feat[y][x] == start_feat)
+			{
+				set_generation_origin(y, x);
+				found_start = TRUE;
+				break;
+			}
+		}
+	}
+	if (!found_start) set_generation_origin(DUNGEON_HGT / 2, DUNGEON_WID / 2);
+
+	/* Determine the character location */
+	new_player_spot();
+
+	/* Place monsters */
+	k = (p_ptr->depth / 3);
+	if (k > 10) k = 10;
+	if (k < 2) k = 2;
+	i = (MIN_M_ALLOC_LEVEL + randint(8)) * 4;
+	if (!dun->crowded) i += 100;
+	for (i = i + k; i > 0; i--)
+		alloc_monster(0, MON_ALLOC_SLEEP);
+
+	/* Place some items */
+	for (i = 0; i < 6; i++)
+	{
+		int d = 0;
+		while (d < 1000)
+		{
+			d++;
+			y = rand_int(DUNGEON_HGT);
+			x = rand_int(DUNGEON_WID);
+			if (cave_naked_bold(y, x))
+			{
+				place_object(y, x, TRUE, FALSE);
+				break;
+			}
+		}
+	}
+
+	/* Place some small gold piles */
+	for (i = 0; i < 100; i++)
+	{
+		int d = 0;
+		while (d < 200)
+		{
+			d++;
+			y = rand_int(DUNGEON_HGT);
+			x = rand_int(DUNGEON_WID);
+			if (cave_naked_bold(y, x))
+			{
+				place_gold_small(y, x);
+				break;
+			}
+		}
+	}
+}
+
+
+/*
+ * Compact open cavern built with a short cellular-automata pass.
+ */
+static void cave_gen_open_areas(void)
+{
+	int y, x, i, j, iters;
+	dun_data *dun_body = small_level_begin();
+	int gen_y0 = (DUNGEON_HGT - SMALL_LEVEL_SIZE) / 2;
+	int gen_x0 = (DUNGEON_WID - SMALL_LEVEL_SIZE) / 2;
+	int gen_y1 = gen_y0 + SMALL_LEVEL_SIZE;
+	int gen_x1 = gen_x0 + SMALL_LEVEL_SIZE;
+	byte *temp_feat;
+
+	if (!dun_body) return;
+
+	/* Initialize with solid rock */
+	for (y = 0; y < DUNGEON_HGT; y++)
+	{
+		for (x = 0; x < DUNGEON_WID; x++)
+		{
+			cave_feat[y][x] = FEAT_WALL_EXTRA;
+			cave_info[y][x] |= CAVE_ROOM;
+		}
+	}
+
+	/* Randomize for cellular automata (45% floor initially) */
+	for (y = gen_y0; y < gen_y1; y++)
+	{
+		for (x = gen_x0; x < gen_x1; x++)
+		{
+			if (rand_int(100) < 45) cave_feat[y][x] = FEAT_FLOOR;
+		}
+	}
+
+	/* Run cellular automata smoothing */
+	temp_feat = malloc(SMALL_LEVEL_SIZE * SMALL_LEVEL_SIZE);
+	if (!temp_feat)
+	{
+		free(dun_body);
+		dun = NULL;
+		return;
+	}
+
+	for (iters = 0; iters < 2; iters++)
+	{
+		for (y = gen_y0; y < gen_y1; y++)
+		{
+			for (x = gen_x0; x < gen_x1; x++)
+			{
+				int count = 0;
+				int idx = (y - gen_y0) * SMALL_LEVEL_SIZE + (x - gen_x0);
+				for (i = -1; i <= 1; i++)
+				{
+					for (j = -1; j <= 1; j++)
+					{
+						if (i == 0 && j == 0) continue;
+						if (cave_feat[y+i][x+j] == FEAT_WALL_EXTRA ||
+						    cave_feat[y+i][x+j] == FEAT_PERM_SOLID)
+						{
+							count++;
+						}
+					}
+				}
+
+				if (count >= 5) temp_feat[idx] = FEAT_WALL_EXTRA;
+				else if (count <= 2) temp_feat[idx] = FEAT_FLOOR;
+				else temp_feat[idx] = cave_feat[y][x];
+			}
+		}
+
+		for (y = gen_y0; y < gen_y1; y++)
+		{
+			for (x = gen_x0; x < gen_x1; x++)
+			{
+				cave_feat[y][x] = temp_feat[(y - gen_y0) * SMALL_LEVEL_SIZE + (x - gen_x0)];
+			}
+		}
+	}
+	free(temp_feat);
+
+	/* Ensure borders are wall */
+	for (y = 0; y < DUNGEON_HGT; y++)
+	{
+		cave_feat[y][0] = FEAT_PERM_SOLID;
+		cave_feat[y][DUNGEON_WID-1] = FEAT_PERM_SOLID;
+	}
+	for (x = 0; x < DUNGEON_WID; x++)
+	{
+		cave_feat[0][x] = FEAT_PERM_SOLID;
+		cave_feat[DUNGEON_HGT-1][x] = FEAT_PERM_SOLID;
+	}
+
+	/* Place up/down stairs only in the generation region */
+	{
+		int si;
+		for (si = 0; si < 3; si++)
+		{
+			int tries;
+			for (tries = 0; tries < 200; tries++)
+			{
+				y = rand_range(gen_y0+1, gen_y1-1);
+				x = rand_range(gen_x0+1, gen_x1-1);
+				if (cave_naked_bold(y, x))
+				{
+					cave_feat[y][x] = FEAT_LESS;
+					cave_info[y][x] |= CAVE_GLOW;
+					break;
+				}
+			}
+		}
+		for (si = 0; si < 3; si++)
+		{
+			int tries;
+			for (tries = 0; tries < 200; tries++)
+			{
+				y = rand_range(gen_y0+1, gen_y1-1);
+				x = rand_range(gen_x0+1, gen_x1-1);
+				if (cave_naked_bold(y, x))
+				{
+					cave_feat[y][x] = FEAT_MORE;
+					cave_info[y][x] |= CAVE_GLOW;
+					break;
+				}
+			}
+		}
+	}
+
+	/* Place some boulders for cover in the generation region */
+	for (i = 0; i < 100; i++)
+	{
+		y = rand_range(gen_y0+1, gen_y1-1);
+		x = rand_range(gen_x0+1, gen_x1-1);
+		if (cave_floor_bold(y, x)) cave_feat[y][x] = FEAT_BOULDER;
+	}
+
+	/* Rating used by auto-scum acceptance */
+	rating = rand_range(15, 30);
+
+	small_level_finish();
+
+	free(dun_body);
+	dun = NULL;
+}
+
+
+/*
+ * Compact twisting maze carved by drunken walks.
+ */
+static void cave_gen_maze(void)
+{
+	int y, x;
+	dun_data *dun_body = small_level_begin();
+	int gen_y0 = (DUNGEON_HGT - SMALL_LEVEL_SIZE) / 2;
+	int gen_x0 = (DUNGEON_WID - SMALL_LEVEL_SIZE) / 2;
+	int gen_y1 = gen_y0 + SMALL_LEVEL_SIZE;
+	int gen_x1 = gen_x0 + SMALL_LEVEL_SIZE;
+	int paths;
+
+	if (!dun_body) return;
+
+	/* Initialize with solid rock */
+	for (y = 0; y < DUNGEON_HGT; y++)
+	{
+		for (x = 0; x < DUNGEON_WID; x++)
+		{
+			cave_feat[y][x] = FEAT_WALL_EXTRA;
+			cave_info[y][x] |= CAVE_ROOM;
+		}
+	}
+
+	/* Start at center of the region */
+	y = (gen_y0 + gen_y1) / 2;
+	x = (gen_x0 + gen_x1) / 2;
+	cave_feat[y][x] = FEAT_FLOOR;
+
+	/* Drunken walks create the maze-like paths. */
+	for (paths = 0; paths < 6000; paths++)
+	{
+		int d = rand_int(4);
+		int dist = rand_range(5, 20);
+		int dy = 0, dx = 0;
+		int step;
+
+		if (d == 0) dy = -1;
+		else if (d == 1) dy = 1;
+		else if (d == 2) dx = -1;
+		else dx = 1;
+
+		for (step = 0; step < dist; step++)
+		{
+			if (y + dy > gen_y0 && y + dy < gen_y1 - 1 &&
+			    x + dx > gen_x0 && x + dx < gen_x1 - 1)
+			{
+				/* Check to make sure we don't open too wide */
+				int count = 0;
+				int ii, jj;
+				for (ii = -1; ii <= 1; ii++)
+				{
+					for (jj = -1; jj <= 1; jj++)
+					{
+						if (cave_feat[y+dy+ii][x+dx+jj] == FEAT_FLOOR) count++;
+					}
+				}
+				if (count <= 2 || rand_int(10) == 0) /* Allow some intersections */
+				{
+					y += dy;
+					x += dx;
+					cave_feat[y][x] = FEAT_FLOOR;
+				}
+				else break;
+			}
+			else break;
+		}
+
+		/* Occasionally pick a new random floor spot to branch from */
+		if (rand_int(3) == 0)
+		{
+			int tries;
+			for (tries = 0; tries < 200; tries++)
+			{
+				int ty = rand_range(gen_y0+1, gen_y1-1);
+				int tx = rand_range(gen_x0+1, gen_x1-1);
+				if (cave_feat[ty][tx] == FEAT_FLOOR)
+				{
+					y = ty;
+					x = tx;
+					break;
+				}
+			}
+		}
+	}
+
+	/* Ensure borders are wall */
+	for (y = 0; y < DUNGEON_HGT; y++)
+	{
+		cave_feat[y][0] = FEAT_PERM_SOLID;
+		cave_feat[y][DUNGEON_WID-1] = FEAT_PERM_SOLID;
+	}
+	for (x = 0; x < DUNGEON_WID; x++)
+	{
+		cave_feat[0][x] = FEAT_PERM_SOLID;
+		cave_feat[DUNGEON_HGT-1][x] = FEAT_PERM_SOLID;
+	}
+
+	/* Place up/down stairs only in the generation region */
+	{
+		int si;
+		for (si = 0; si < 3; si++)
+		{
+			int tries;
+			for (tries = 0; tries < 200; tries++)
+			{
+				y = rand_range(gen_y0+1, gen_y1-1);
+				x = rand_range(gen_x0+1, gen_x1-1);
+				if (cave_naked_bold(y, x))
+				{
+					cave_feat[y][x] = FEAT_LESS;
+					cave_info[y][x] |= CAVE_GLOW;
+					break;
+				}
+			}
+		}
+		for (si = 0; si < 3; si++)
+		{
+			int tries;
+			for (tries = 0; tries < 200; tries++)
+			{
+				y = rand_range(gen_y0+1, gen_y1-1);
+				x = rand_range(gen_x0+1, gen_x1-1);
+				if (cave_naked_bold(y, x))
+				{
+					cave_feat[y][x] = FEAT_MORE;
+					cave_info[y][x] |= CAVE_GLOW;
+					break;
+				}
+			}
+		}
+	}
+
+	/* Rating used by auto-scum acceptance */
+	rating = rand_range(15, 30);
+
+	small_level_finish();
+
+	free(dun_body);
+	dun = NULL;
+}
+
+
+/*
+ * Compact forest glade with trees, ponds, thickets and paths.
+ *
+ * The original design used brambles; this build has no FEAT_BRAMBLE, so
+ * dense shrub is used for the thickets instead.
+ */
+static void cave_gen_forest(void)
+{
+	int y, x, i, j;
+	dun_data *dun_body = small_level_begin();
+	int gen_y0 = (DUNGEON_HGT - SMALL_LEVEL_SIZE) / 2;
+	int gen_x0 = (DUNGEON_WID - SMALL_LEVEL_SIZE) / 2;
+	int gen_y1 = gen_y0 + SMALL_LEVEL_SIZE;
+	int gen_x1 = gen_x0 + SMALL_LEVEL_SIZE;
+
+	if (!dun_body) return;
+
+	/* Initialize with walls outside region, grass inside */
+	for (y = 0; y < DUNGEON_HGT; y++)
+	{
+		for (x = 0; x < DUNGEON_WID; x++)
+		{
+			if (y >= gen_y0 && y < gen_y1 && x >= gen_x0 && x < gen_x1)
+				cave_feat[y][x] = FEAT_GRASS;
+			else
+				cave_feat[y][x] = FEAT_WALL_EXTRA;
+			cave_info[y][x] |= CAVE_ROOM;
+		}
+	}
+
+	/* Add trees */
+	for (y = gen_y0; y < gen_y1; y++)
+	{
+		for (x = gen_x0; x < gen_x1; x++)
+		{
+			if (rand_int(100) < 40) cave_feat[y][x] = FEAT_TREES;
+		}
+	}
+
+	/* Add ponds */
+	{
+		int num_ponds = rand_range(4, 8);
+		for (i = 0; i < num_ponds; i++)
+		{
+			int py = rand_range(gen_y0 + 15, gen_y1 - 15);
+			int px = rand_range(gen_x0 + 15, gen_x1 - 15);
+			int r = rand_range(4, 8);
+			byte water_type = (rand_int(2) == 0) ? FEAT_SHAL_WATER : FEAT_DEEP_WATER;
+
+			for (y = py - r; y <= py + r; y++)
+			{
+				for (x = px - r; x <= px + r; x++)
+				{
+					if (distance(py, px, y, x) <= r && y >= gen_y0 && y < gen_y1 && x >= gen_x0 && x < gen_x1)
+					{
+						cave_feat[y][x] = water_type;
+					}
+				}
+			}
+
+			/* Clear paths around ponds */
+			for (y = py - r - 2; y <= py + r + 2; y++)
+			{
+				for (x = px - r - 2; x <= px + r + 2; x++)
+				{
+					int dist = distance(py, px, y, x);
+					if (dist > r && dist <= r + 2 && y >= gen_y0 && y < gen_y1 && x >= gen_x0 && x < gen_x1)
+					{
+						if (rand_int(100) < 50) cave_feat[y][x] = FEAT_GRASS;
+					}
+				}
+			}
+		}
+	}
+
+	/* Add thickets and swamps */
+	for (i = 0; i < 20; i++)
+	{
+		int py = rand_range(gen_y0 + 10, gen_y1 - 10);
+		int px = rand_range(gen_x0 + 10, gen_x1 - 10);
+		int r = rand_range(3, 6);
+		byte feat_type = (rand_int(2) == 0) ? FEAT_SHRUB : FEAT_SWAMP;
+
+		for (y = py - r; y <= py + r; y++)
+		{
+			for (x = px - r; x <= px + r; x++)
+			{
+				if (distance(py, px, y, x) <= r && y >= gen_y0 && y < gen_y1 && x >= gen_x0 && x < gen_x1)
+				{
+					/* Don't overwrite water */
+					if (cave_feat[y][x] != FEAT_SHAL_WATER && cave_feat[y][x] != FEAT_DEEP_WATER)
+					{
+						cave_feat[y][x] = feat_type;
+					}
+				}
+			}
+		}
+
+		/* Clear paths around thickets */
+		if (feat_type == FEAT_SHRUB)
+		{
+			for (y = py - r - 2; y <= py + r + 2; y++)
+			{
+				for (x = px - r - 2; x <= px + r + 2; x++)
+				{
+					int dist = distance(py, px, y, x);
+					if (dist > r && dist <= r + 2 && y >= gen_y0 && y < gen_y1 && x >= gen_x0 && x < gen_x1)
+					{
+						if (rand_int(100) < 50) cave_feat[y][x] = FEAT_GRASS;
+					}
+				}
+			}
+		}
+	}
+
+	/* Cut a few wide paths */
+	for (i = 0; i < 15; i++)
+	{
+		y = rand_range(gen_y0+2, gen_y1-3);
+		x = rand_range(gen_x0+2, gen_x1-3);
+		{
+			int d = rand_int(4);
+			int dist = rand_range(20, 50);
+			int dy = 0, dx = 0;
+
+			if (d == 0) dy = -1;
+			else if (d == 1) dy = 1;
+			else if (d == 2) dx = -1;
+			else dx = 1;
+
+			for (j = 0; j < dist; j++)
+			{
+				if (y > gen_y0+2 && y < gen_y1-3 && x > gen_x0+2 && x < gen_x1-3)
+				{
+					/* Path width */
+					cave_feat[y][x] = FEAT_GRASS;
+					cave_feat[y+1][x] = FEAT_GRASS;
+					cave_feat[y][x+1] = FEAT_GRASS;
+					cave_feat[y+1][x+1] = FEAT_GRASS;
+					if (dy == 0) x += (rand_int(2) == 0) ? 1 : -1;
+					if (dx == 0) y += (rand_int(2) == 0) ? 1 : -1;
+					y += dy;
+					x += dx;
+				}
+			}
+		}
+	}
+
+	/* Ensure borders are wall */
+	for (y = 0; y < DUNGEON_HGT; y++)
+	{
+		cave_feat[y][0] = FEAT_PERM_SOLID;
+		cave_feat[y][DUNGEON_WID-1] = FEAT_PERM_SOLID;
+	}
+	for (x = 0; x < DUNGEON_WID; x++)
+	{
+		cave_feat[0][x] = FEAT_PERM_SOLID;
+		cave_feat[DUNGEON_HGT-1][x] = FEAT_PERM_SOLID;
+	}
+
+	/* Place up/down stairs only in the generation region */
+	{
+		int si;
+		for (si = 0; si < 3; si++)
+		{
+			int tries;
+			for (tries = 0; tries < 200; tries++)
+			{
+				y = rand_range(gen_y0+1, gen_y1-1);
+				x = rand_range(gen_x0+1, gen_x1-1);
+				if (cave_naked_bold(y, x))
+				{
+					cave_feat[y][x] = FEAT_LESS;
+					cave_info[y][x] |= CAVE_GLOW;
+					break;
+				}
+			}
+		}
+		for (si = 0; si < 3; si++)
+		{
+			int tries;
+			for (tries = 0; tries < 200; tries++)
+			{
+				y = rand_range(gen_y0+1, gen_y1-1);
+				x = rand_range(gen_x0+1, gen_x1-1);
+				if (cave_naked_bold(y, x))
+				{
+					cave_feat[y][x] = FEAT_MORE;
+					cave_info[y][x] |= CAVE_GLOW;
+					break;
+				}
+			}
+		}
+	}
+
+	/* Rating used by auto-scum acceptance */
+	rating = rand_range(15, 30);
+
+	small_level_finish();
 
 	free(dun_body);
 	dun = NULL;
@@ -8141,7 +9205,20 @@ void generate_cave(void)
 			/* Build a real level */
 			else
 			{
-			  cave_gen();
+				/* Occasionally roll one of the compact 100x100 levels. */
+				if (rand_int(100) < DUN_SMALL_LEVEL)
+				{
+					switch (rand_int(3))
+					{
+						case 0:  cave_gen_open_areas(); break;
+						case 1:  cave_gen_maze(); break;
+						default: cave_gen_forest(); break;
+					}
+				}
+				else
+				{
+					cave_gen();
+				}
 			}
 		}
 
@@ -8192,14 +9269,14 @@ void generate_cave(void)
 			okay = FALSE;
 		}
 
-		/* Prevent monster over-flow */
+		/* Prevent monster over-flow.  The allocator (m_pop) already refuses to
+		 * grow past MAX_M_IDX, so reaching the cap simply means the level is
+		 * full.  Do NOT restart the level here: with the high monster quotas
+		 * the buffer is routinely filled, and the restart used to wipe the
+		 * level every attempt, leaving it completely empty after 5 tries. */
 		if (m_max >= MAX_M_IDX)
 		{
-			/* Message */
-			why = "too many monsters";
-
-			/* Message */
-			okay = FALSE;
+			m_max = MAX_M_IDX;
 		}
 
 		/* Mega-Hack -- "auto-scum" */
@@ -8310,12 +9387,30 @@ void generate_cave(void)
 	/* The dungeon is ready */
 	character_dungeon = TRUE;
 
+
 	/* Build the floor-tile cache for fast random placement */
 	rebuild_floor_cache();
 
-	/* Set per-level activity flags */
+	/* Set per-level activity flags (scan the freshly generated map so that
+	 * streamers/vaults placed via direct cave_feat[] writes are counted) */
 	level_has_oil = FALSE;
 	level_has_boulders = FALSE;
+	level_has_pools = FALSE;
+	level_has_hazards = FALSE;
+	{
+		int yy, xx;
+		for (yy = 0; yy < DUNGEON_HGT; yy++) {
+			for (xx = 0; xx < DUNGEON_WID; xx++) {
+				int f = cave_feat[yy][xx];
+				if (feat_is_burning_oil(f))
+					level_has_oil = TRUE;
+				if (feat_is_pool_with_timer(f))
+					level_has_pools = TRUE;
+				if (feat_is_elemental_hazard(f))
+					level_has_hazards = TRUE;
+			}
+		}
+	}
 
 	/* Remember when this level was "created" */
 	old_turn = turn;

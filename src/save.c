@@ -506,6 +506,9 @@ static void wr_item(object_type * o_ptr)
 	{
 		wr_string("");
 	}
+
+	/* Save the turn of death (for corpse trail tracking) */
+	wr_s16b(o_ptr->turn_of_death);
 }
 
 
@@ -565,6 +568,28 @@ static void wr_monster(int m_idx)
             wr_s16b(m_guard[m_idx]->waypoints[i].x);
             wr_byte(m_guard[m_idx]->waypoints[i].wait_turns);
         }
+    } else {
+        wr_byte(0);
+    }
+
+    /* Write coord command system data */
+    wr_byte(m_ptr->coord_command);
+    wr_s16b(m_ptr->coord_arg_y);
+    wr_s16b(m_ptr->coord_arg_x);
+    wr_s16b(m_ptr->coord_issuer);
+    wr_s16b(m_ptr->coord_age);
+
+    /* Write encirclement data */
+    wr_byte(m_ptr->encirclement_role);
+
+    /* Write smart AI meta data */
+    if (m_smart_ai[m_idx]) {
+        wr_byte(1);
+        wr_byte(m_smart_ai[m_idx]->state);
+        wr_s16b(m_smart_ai[m_idx]->target_m_idx);
+        wr_s16b(m_smart_ai[m_idx]->patience_timer);
+        wr_s16b(m_smart_ai[m_idx]->hate_target);
+        wr_s16b(m_smart_ai[m_idx]->hate_timer);
     } else {
         wr_byte(0);
     }
@@ -883,6 +908,8 @@ static void wr_extra(void)
 
 	wr_s32b(p_ptr->grace);
 	wr_s32b(p_ptr->god_favor);
+	wr_s16b(p_ptr->invoke_cooldown);
+	wr_byte(p_ptr->favor_tier);
 	wr_s32b(p_ptr->luck);
 	wr_byte(p_ptr->pgod);
 
@@ -951,6 +978,7 @@ static void wr_extra(void)
     for (i = 0; i < 8; i++) wr_byte(p_ptr->puzzle_solution[i]);
     for (i = 0; i < 8; i++) wr_byte(p_ptr->puzzle_attempt[i]);
     wr_byte(p_ptr->puzzle_next);
+    wr_byte(p_ptr->puzzle_timer);
 
     /* Write extra state */
     wr_s16b(tome_decipher_turns);
@@ -1011,6 +1039,7 @@ static void wr_dungeon(void)
 	/* Dungeon specific info follows */
 	wr_s16b(p_ptr->depth);
 	wr_s16b(p_ptr->inside_special);
+	wr_s16b(p_ptr->dream_depth);
 	wr_s16b(p_ptr->wild_y);
 	wr_s16b(p_ptr->wild_x);
 	wr_s16b(p_ptr->wilderness_py);
@@ -1211,6 +1240,46 @@ static void wr_dungeon(void)
 		{
 			/* Extract a byte */
 			tmp8u = cave_sector[y][x];
+
+			/* If the run is broken, or too full, flush it */
+			if ((tmp8u != prev_char) || (count == MAX_UCHAR))
+			{
+				if (count)
+				{
+					wr_byte((byte) count);
+					wr_byte((byte) prev_char);
+				}
+				prev_char = tmp8u;
+				count = 1;
+			}
+
+			/* Continue the run */
+			else
+			{
+				count++;
+			}
+		}
+	}
+
+	/* Flush the data (if any) */
+	if (count)
+	{
+		wr_byte((byte) count);
+		wr_byte((byte) prev_char);
+	}
+
+	/*** Simple "Run-Length-Encoding" of cave biome ***/
+
+	count = 0;
+	prev_char = 0;
+
+	/* Dump the cave biomes */
+	for (y = 0; y < DUNGEON_HGT; y++)
+	{
+		for (x = 0; x < DUNGEON_WID; x++)
+		{
+			/* Extract a byte */
+			tmp8u = cave_biome[y][x];
 
 			/* If the run is broken, or too full, flush it */
 			if ((tmp8u != prev_char) || (count == MAX_UCHAR))
@@ -1514,6 +1583,10 @@ static bool wr_savefile_new(void)
 	}
 
 
+	/* Track which equipment slots have been written via inventory list */
+	bool equip_written[EQUIP_MAX];
+	for (i = 0; i < EQUIP_MAX; i++) equip_written[i] = FALSE;
+
 	/* Write the inventory */
 	for (o_ptr = inventory; o_ptr != NULL; o_ptr = o_ptr->next)
 	{
@@ -1531,6 +1604,7 @@ static bool wr_savefile_new(void)
 			if (equipment[i] == o_ptr)
 			{
 				wr_s16b(i);
+				equip_written[i] = TRUE;
 				foo = TRUE;
 			}
 		}
@@ -1538,6 +1612,20 @@ static bool wr_savefile_new(void)
 		if (!foo)
 		{
 			wr_s16b(-1);
+		}
+	}
+
+	/* Hack -- Save equipment items that are not in the inventory linked list.
+	 * This happens when do_cmd_wield() removes items from the inventory list
+	 * (remove_from_stack for singles, object_unabsorb creates a new object
+	 * never added to inventory for stack splittings). Without this, equipped
+	 * torches and other items vanish after a save/load cycle. */
+	for (i = 0; i < EQUIP_MAX; i++)
+	{
+		if (!equip_written[i] && equipment[i] && equipment[i]->k_idx)
+		{
+			wr_item(equipment[i]);
+			wr_s16b(i);
 		}
 	}
 

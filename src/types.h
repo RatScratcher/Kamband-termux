@@ -549,7 +549,9 @@ struct object_type
 
 	byte dd, ds; /* Damage dice/sides */
 
-	s16b timeout; /* Timeout Counter */
+	s16b timeout;	/* Timeout Counter */
+	s16b turn_of_death; /* Turn the monster died (for corpse trail tracking) */
+
 
 	byte ident;	/* Special flags  */
 
@@ -608,6 +610,24 @@ struct monster_guard_data
     byte num_waypoints;     /* Total waypoints */
     byte guard_post_type;   /* Type of post being guarded */
     patrol_waypoint waypoints[PATROL_MAX_WAYPOINTS];
+};
+
+/*
+ * Smart monster AI state machine data.
+ * Extends monster_type via a parallel array (like m_guard).
+ * Allocated lazily when a smart monster first acts.
+ */
+typedef struct smart_ai_meta smart_ai_meta;
+
+struct smart_ai_meta
+{
+    byte state;                 /* Current AI state: SMART_STATE_* */
+    s16b target_m_idx;          /* Monster index of target (0=player, -1=none) */
+    s16b patience_timer;        /* Countdown for stalking */
+
+    /* Infighting (friendly fire aggro) */
+    s16b hate_target;           /* m_idx of monster we're angry at */
+    s16b hate_timer;            /* Turns left on grudge */
 };
 
 /*
@@ -785,6 +805,12 @@ struct deity {
   byte opposed;
   byte rarity;
   byte female;
+  byte invoke_effect;   /* GF_INVOKE_* effect for active invocation */
+  s16b invoke_dam;      /* Damage/heal dice for invocation */
+  byte invoke_tier;     /* Minimum favor tier (0=Damned..4=Chosen) */
+  byte invoke_cooldown; /* Base cooldown in turns */
+  byte quest_r_idx;     /* Monster race index for deity quest, 0=none */
+  byte boon_stat;       /* Stat to boost at Chosen tier, 255=none */
 };
 
 /* A structure for shapes */
@@ -1158,6 +1184,7 @@ struct player_type
 
 	s16b arena_number[MAX_ARENAS]; /* monster number in arena -KMW- */
 	s16b inside_special; /* Is character inside arena, quest level? -KMW- */
+	s16b dream_depth; /* Depth player was at when entering dream -KMW- */
 	bool exit_bldg;	/* Goal obtained in arena? -KMW- */
 	s16b s_idx;	/* Store we are in. */
 
@@ -1176,9 +1203,18 @@ struct player_type
         s32b luck; /* Your luck. */
 	byte pgod; /* Your God. */
 
+	s16b invoke_cooldown; /* Turns until next invocation available */
+	s16b quest_kills;     /* Kills toward current deity quest */
+	s16b quest_target;    /* Kill goal for deity quest */
+	byte quest_mon;       /* Monster r_idx for current quest */
+	byte boons_granted;   /* Bitmask of received divine boons */
+	byte favor_tier;      /* Cached favor tier 0=Damned..4=Chosen */
+
 	byte pets_notice; /* Are pets following player? */
 	byte number_pets; /* How many pets */
 	byte is_evil; /* Generate lawful monsters? */
+	byte old_biome; /* Last biome the player was in */
+	byte old_sector; /* Last sector the player was in */
 
 	s16b msp; /* Max mana pts */
 	s16b csp; /* Cur mana pts */
@@ -1223,8 +1259,10 @@ struct player_type
 
 	s16b word_recall; /* Word of recall counter */
 	s16b scroll_delay; /* Unstable scroll delay */
+	s16b potion_delay; /* Volatile potion delay */
 	s16b echo_timer; /* Echo Location timer */
-	byte scroll_pending_effect; /* Pending effect ID */
+	byte scroll_pending_effect; /* Pending scroll effect ID */
+	byte potion_pending_effect; /* Pending potion effect ID */
 
 	s16b energy; /* Current energy */
 
@@ -1255,6 +1293,7 @@ struct player_type
     byte puzzle_solution[8];
     byte puzzle_attempt[8];
     byte puzzle_next; /* Next index to match */
+    byte puzzle_timer; /* Turns remaining on timed puzzle, 0=inactive */
 
   /*** Temporary fields ***/
 

@@ -23,7 +23,7 @@
 
 # Version stamp (required)
 
-V:2.1.10
+V:2.1.13
 
 
 ##### Something special #####
@@ -4848,3 +4848,74 @@ I:105:14:0
 W:10:10:5:500
 M:1
 A:10/1
+
+## Volatile Potions
+N:625:Volatile Potion
+G:!:v
+I:106:0:0
+W:10:10:4:400
+M:1
+A:12/3
+
+N:626:Volatile Potion
+G:!:v
+I:106:1:0
+W:10:10:4:400
+M:1
+A:12/3
+
+N:627:Volatile Potion
+G:!:v
+I:106:2:0
+W:10:10:4:400
+M:1
+A:12/3
+
+N:628:Volatile Potion
+G:!:v
+I:106:3:0
+W:10:10:4:400
+M:1
+A:12/3
+
+N:629:Volatile Potion
+G:!:v
+I:106:4:0
+W:10:10:4:400
+M:1
+A:12/3
+
+N:630:Volatile Potion
+G:!:v
+I:106:5:0
+W:10:10:4:400
+M:1
+A:12/3
+
+N:631:Volatile Potion
+G:!:v
+I:106:6:0
+W:10:10:4:400
+M:1
+A:12/3
+
+N:632:Volatile Potion
+G:!:v
+I:106:7:0
+W:10:10:4:400
+M:1
+A:12/3
+
+N:633:Volatile Potion
+G:!:v
+I:106:8:0
+W:10:10:4:400
+M:1
+A:12/3
+
+N:634:Volatile Potion
+G:!:v
+I:106:9:0
+W:10:10:4:400
+M:1
+A:12/3

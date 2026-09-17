@@ -295,7 +295,7 @@
 
 
 
-V:2.1.10
+V:2.1.13
 
 
 # Mage:
@@ -3977,6 +3977,48 @@ N:NECRO:7:Soul Prison
 F:KILL | STOP
 T:SAFE:SOUL_PRISON:1d1:0
 P:35:35
+
+N:NECRO:8:Bone Armor
+F:ITEM | STOP
+T:SAFE:BONE_ARMOR:50d1:0
+P:3:3
+D:Consumes a corpse to grant a shield of bone
+
+N:NECRO:9:Detect Corpses
+F:GRID | STOP
+T:SAFE:DETECT_ANY:1d1:0
+P:6:6
+D:Detects corpses and undead
+
+N:NECRO:10:Drain Life
+F:KILL | STOP
+T:UNSAFE:DRAIN_LIFE:50d1:0
+P:12:12
+D:Drains life from target, healing caster for half the damage
+
+N:NECRO:11:Corpse Explosion
+F:KILL | STOP
+T:UNSAFE:CORPSE_EXPLOSION:70d1:0
+P:18:18
+D:Detonates a corpse into a shower of bone shards
+
+N:NECRO:12:Animate Dead
+F:ITEM | STOP
+T:UNSAFE:RAISE_DEAD:90d1:5
+P:25:25
+D:Animates a corpse into a permanent undead servant
+
+N:NECRO:13:Death Cloud
+F:KILL | GRID | STOP
+T:UNSAFE:POIS:100d1:10
+P:32:32
+D:Fills the area with a cloud of deadly miasma
+
+N:NECRO:14:Lich Form
+F:PLAYER | STOP
+T:SAFE:LICH_FORM:50d1:0
+P:40:40
+D:Assume the form of a lich, gaining heroism, shielding, and curing ailments
 
 ##
 ## Breath attacks for the elementals.

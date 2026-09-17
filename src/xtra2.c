@@ -1948,16 +1948,28 @@ void check_experience(void)
 
 		if (p_ptr->pclass == CLASS_CORRUPTED)
 		{
-			if (p_ptr->lev % 5 == 0 && p_ptr->prace != RACE_MUTANT)
+			if (p_ptr->lev % 5 == 0)
 			{
-				mprint(MSG_WARNING,
+				if (p_ptr->prace == RACE_MUTANT)
+				{
+					/* Gain a new mutation every 5 levels */
+					int mut_idx = generate_mutation(FALSE);
+					if (mut_idx >= 0)
+						mprint(MSG_BONUS,
+							"Your body adapts with a new mutation!");
+				}
+				else
+				{
+					/* Non-mutant bodies can't handle the chaos */
+					mprint(MSG_WARNING,
 					"You can't resist the corrupting power of chaos!");
-				do_dec_stat(A_STR);
-				do_dec_stat(A_DEX);
-				do_dec_stat(A_CON);
-				do_dec_stat(A_INT);
-				do_dec_stat(A_WIS);
-				do_dec_stat(A_CHR);
+					do_dec_stat(A_STR);
+					do_dec_stat(A_DEX);
+					do_dec_stat(A_CON);
+					do_dec_stat(A_INT);
+					do_dec_stat(A_WIS);
+					do_dec_stat(A_CHR);
+				}
 			}
 		}
 	}
@@ -2154,6 +2166,9 @@ void monster_death(int m_idx)
 	y = m_ptr->fy;
 	x = m_ptr->fx;
 
+	/* Lua event: monster died */
+	lua_on_monster_death(m_ptr->r_idx, y, x);
+
 	/* Drop objects being carried */
 	o_ptr = m_ptr->inventory;
 
@@ -2275,6 +2290,7 @@ void monster_death(int m_idx)
 		o_ptr = new_object();
 		object_prep(o_ptr, lookup_kind(TV_CORPSE, sval));
 		o_ptr->pval = m_ptr->r_idx;
+		o_ptr->turn_of_death = turn;
 
 		if (m_ptr->fate == FATE_SACRIFICE) {
 		  o_ptr->fate = FATE_SACRIFICE;
@@ -2428,6 +2444,39 @@ bool mon_take_hit(int m_idx, int dam, bool * fear, cptr note,
 
 	/* Hurt it */
 	m_ptr->hp -= dam;
+
+	/* Knocked out of the sky: a single blow for at least half of a flying
+	 * monster's max HP grounds it permanently.  It crashes to the ground,
+	 * taking fall damage like a fall from a hill (ELEV_HIGH) down to the
+	 * terrain beneath it: landing on a hill costs nothing, on level ground
+	 * is a 2-level drop, and in a pit is a 3-level drop. */
+	if ((r_ptr->flags2 & RF2_FLY) && !(m_ptr->mflag & MFLAG_GROUNDED) &&
+	    (m_ptr->hp > 0) && (dam * 2 >= m_ptr->maxhp))
+	{
+		int fall_levels = 2 - get_elevation(m_ptr->fy, m_ptr->fx);
+		int fall_damage;
+
+		if (fall_levels < 0) fall_levels = 0;
+
+		/* Grounded from now on */
+		m_ptr->mflag |= MFLAG_GROUNDED;
+
+		/* Fall damage (may kill - handled by the death check below) */
+		fall_damage = monster_fall_damage(m_ptr, fall_levels);
+		m_ptr->hp -= fall_damage;
+
+		if (m_ptr->ml)
+		{
+			char m_name[80];
+
+			monster_desc(m_name, m_ptr, 0);
+			msg_format("%^s is knocked out of the sky!", m_name);
+			if (fall_damage > 0)
+				msg_format("%^s crashes to the ground for %d damage.", m_name, fall_damage);
+			else
+				msg_format("%^s lands safely on the high ground.", m_name);
+		}
+	}
 
 	/* Find out religious info */
 	god_liked = sacred_monster(r_ptr);
@@ -5709,6 +5758,73 @@ void describe_attack_fully(int type, char *r)
 			break;
 		case GF_REPAIR:
 			strcpy(r, "repair item");
+			break;
+		case GF_PSIONIC_SPARK:
+			strcpy(r, "psionic spark");
+			break;
+		case GF_TELEPORT_TO_MERCHANT:
+			strcpy(r, "teleport to merchant");
+			break;
+		case GF_ECHO_PULSE:
+			strcpy(r, "echo pulse");
+			break;
+		case GF_BONE_ARMOR:
+			strcpy(r, "bone armor");
+			break;
+		case GF_CORPSE_EXPLOSION:
+			strcpy(r, "corpse explosion");
+			break;
+		case GF_DRAIN_LIFE:
+			strcpy(r, "drain life");
+			break;
+		case GF_LICH_FORM:
+			strcpy(r, "lich form");
+			break;
+
+		case GF_INVOKE_SHROUD:
+			strcpy(r, "divine shroud");
+			break;
+		case GF_INVOKE_RADIANCE:
+			strcpy(r, "divine radiance");
+			break;
+		case GF_INVOKE_IMMOLATE:
+			strcpy(r, "divine immolation");
+			break;
+		case GF_INVOKE_BLOODLUST:
+			strcpy(r, "divine bloodlust");
+			break;
+		case GF_INVOKE_VERDANT:
+			strcpy(r, "verdant growth");
+			break;
+		case GF_INVOKE_TEMPEST:
+			strcpy(r, "divine tempest");
+			break;
+		case GF_INVOKE_STONESKIN:
+			strcpy(r, "divine stoneskin");
+			break;
+		case GF_INVOKE_TIME_WARP:
+			strcpy(r, "time warp");
+			break;
+		case GF_INVOKE_VOID_GAZE:
+			strcpy(r, "void gaze");
+			break;
+		case GF_INVOKE_MIND_BLAST:
+			strcpy(r, "mind blast");
+			break;
+		case GF_INVOKE_WARP:
+			strcpy(r, "spatial warp");
+			break;
+		case GF_INVOKE_AVATAR:
+			strcpy(r, "summon avatar");
+			break;
+		case GF_INVOKE_RACIAL_CALL:
+			strcpy(r, "racial call");
+			break;
+		case GF_INVOKE_BEING:
+			strcpy(r, "divine being");
+			break;
+		case GF_INVOKE_STASIS:
+			strcpy(r, "temporal stasis");
 			break;
 
 		default:

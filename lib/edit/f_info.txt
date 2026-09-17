@@ -17,7 +17,7 @@
 
 # Version stamp (required)
 
-V:2.1.10
+V:2.1.13
 
 
 # 0x00 --> nothing
@@ -431,6 +431,22 @@ G:+:y
 N:84:Necromancer's Tower
 G:+:s
 
+# 0x55 --> oiled pit
+N:85:oiled pit
+G:^:y
+
+# 0x56 --> burning oiled pit
+N:86:burning oiled pit
+G:^:R
+
+# 0x57 --> oiled hill
+N:87:oiled hill
+G:|:y
+
+# 0x58 --> burning oiled hill
+N:88:burning oiled hill
+G:|:R
+
 ### The indices up to 96 should be buildings.
 
 N:96:tree
@@ -658,10 +674,10 @@ N:163:cliff edge
 G:~:s
 
 N:164:hill summit
-G:^:s
+G:|:g
 
 N:165:depression
-G:v:s
+G:^:B
 
 N:166:narrow ledge
 G:-:w
@@ -712,7 +728,7 @@ N:195:shrub
 G:,:g
 
 N:196:rocky hill
-G:.:s
+G:|:g
 
 N:197:cloud of fog
 G:*:w
@@ -803,3 +819,55 @@ G:.:w
 
 N:223:ruin door
 G:+:y
+
+# 0xE6 --> boulder (heavy tactical cover)
+N:230:boulder
+G:#:u
+
+# 0xE7 --> fallen tree (light cover, destroyed trees)
+N:231:fallen tree
+G:%:U
+
+# 0xE8 --> stone pillar (indestructible medium cover)
+N:232:stone pillar
+G:|:s
+
+# 0xE9 --> crate (breakable light cover)
+N:233:crate
+G:=:o
+
+# 0xEA --> barrel (explosive light cover)
+N:234:barrel
+G:*:o
+
+# 0xEB --> dense fog (heavy concealment)
+N:235:dense fog
+G:~:B
+
+# 0xEC --> smoke (concealment from fire/magic)
+N:236:smoke
+G:~:s
+
+# 0xED --> tall grass (light cover, stealth bonus)
+N:237:tall grass
+G:":G
+
+# 0xEE --> reeds (water cover, light)
+N:238:reeds
+G:":g
+
+# 0xEF --> poison pool (potion splash)
+N:239:pool of poison
+G:#:g
+
+# 0xF0 --> water pool (potion splash)
+N:240:pool of water
+G:#:B
+
+# 0xF1 --> healing mist (potion splash)
+N:241:healing mist
+G:~:W
+
+# 0xF2 --> mutation cloud (potion splash)
+N:242:mutation cloud
+G:~:v

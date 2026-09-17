@@ -127,10 +127,20 @@ void do_cmd_eat_food(void)
 /*
  * Quaff a potion (from the pack or the floor)
  */
+/*
+ * Quaff a potion (volatile potions use incubation, normal potions use
+ * standard item_effect).
+ */
+static bool item_tester_hook_quaff_potion(object_type *o_ptr)
+{
+	return (o_ptr->tval == TV_POTION || o_ptr->tval == TV_VOLATILE_POTION);
+}
+
 void do_cmd_quaff_potion(void)
 {
-	item_effect("potion", "drink", TRUE, TRUE, SOUND_QUAFF, NULL,
-		TV_POTION);
+	/* Use item_effect with a hook that accepts both potion types */
+	item_effect("potion", "drink", TRUE, TRUE, SOUND_QUAFF,
+		item_tester_hook_quaff_potion, 0);
 }
 
 
@@ -559,6 +569,165 @@ void trigger_unstable_effect(int effect_id, bool stabilized)
 	}
 }
 
+/*
+ * Volatile Potion Effects - incubation payoff
+ */
+void trigger_volatile_potion(int effect_id, bool stabilized)
+{
+	int py = p_ptr->py;
+	int px = p_ptr->px;
+	int i;
+	bool catastrophic = FALSE;
+
+	/* Coin flip: 50% catastrophic double-strength */
+	if (!stabilized && (rand_int(100) < 50))
+	{
+		catastrophic = TRUE;
+		msg_print("The potion erupts with violent force!");
+	}
+	else
+	{
+		msg_print("The potion settles... you feel its power take hold.");
+	}
+
+	switch (effect_id)
+	{
+		case 0: /* Volatile Healing */
+			if (catastrophic) {
+				hp_player(500);
+				msg_print("A torrent of healing energy floods your body!");
+			} else {
+				hp_player(200);
+				msg_print("You feel much better.");
+			}
+			break;
+
+		case 1: /* Volatile Speed */
+			if (catastrophic) {
+				set_fast(p_ptr->fast + 100);
+				msg_print("The world slows to a crawl!");
+			} else {
+				set_fast(p_ptr->fast + 50);
+				msg_print("You feel yourself speeding up.");
+			}
+			break;
+
+		case 2: /* Volatile Strength */
+			if (catastrophic) {
+				for (i = 0; i < 4; i++) do_inc_stat(A_STR);
+				msg_print("Power surges through your muscles!");
+			} else {
+				for (i = 0; i < 2; i++) do_inc_stat(A_STR);
+				msg_print("You feel stronger.");
+			}
+			break;
+
+		case 3: /* Volatile Explosion */
+			if (catastrophic) {
+				msg_print("A massive fireball erupts from your chest!");
+				project(0, 6, py, px, 200, GF_FIRE, PROJECT_KILL | PROJECT_GRID);
+			} else {
+				msg_print("A fireball bursts from you!");
+				project(0, 3, py, px, 100, GF_FIRE, PROJECT_KILL | PROJECT_GRID);
+			}
+			break;
+
+		case 4: /* Volatile Confusion */
+			if (catastrophic) {
+				msg_print("A wave of madness radiates from you!");
+				project(0, 8, py, px, 0, GF_CONFUSION, PROJECT_KILL);
+			} else {
+				msg_print("Your mind reaches out and scrambles nearby thoughts.");
+				project(0, 4, py, px, 0, GF_CONFUSION, PROJECT_KILL);
+			}
+			break;
+
+		case 5: /* Volatile Invisibility */
+			if (catastrophic) {
+				set_tim_invis(p_ptr->tim_invis + 100);
+				msg_print("You vanish completely from sight!");
+			} else {
+				set_tim_invis(p_ptr->tim_invis + 50);
+				msg_print("You fade into the shadows.");
+			}
+			break;
+
+		case 6: /* Volatile Mana */
+			if (catastrophic) {
+				p_ptr->csp = MIN(p_ptr->msp, p_ptr->csp + 100);
+				msg_print("Raw magic floods your mind!");
+			} else {
+				p_ptr->csp = MIN(p_ptr->msp, p_ptr->csp + 50);
+				msg_print("You feel your magical reserves replenish.");
+			}
+			p_ptr->redraw |= (PR_MANA);
+			break;
+
+		case 7: /* Volatile Acid */
+			if (catastrophic) {
+				msg_print("A torrent of acid sprays everywhere!");
+				project(0, 4, py, px, 150, GF_ACID, PROJECT_KILL | PROJECT_GRID);
+			} else {
+				msg_print("Caustic liquid erupts from your mouth!");
+				project(0, 2, py, px, 75, GF_ACID, PROJECT_KILL | PROJECT_GRID);
+			}
+			break;
+
+		case 8: /* Volatile Polymorph */
+			if (catastrophic) {
+				msg_print("Reality twists around you!");
+				/* Polymorph whole visible level */
+				for (i = 1; i < m_max; i++) {
+					monster_type *m_ptr = &m_list[i];
+					if (m_ptr->r_idx && (m_ptr->cdis <= MAX_SIGHT))
+					{
+						int r_idx = rand_int(MAX_R_IDX - 2) + 1;
+						int my, mx;
+						my = m_ptr->fy;
+						mx = m_ptr->fx;
+						delete_monster_idx(i);
+						place_monster_aux(my, mx, r_idx, 0);
+					}
+				}
+			} else {
+				msg_print("Your form shimmers briefly!");
+				/* Polymorph a few nearby monsters */
+				for (i = 1; i < m_max; i++) {
+					monster_type *m_ptr = &m_list[i];
+					if (m_ptr->r_idx && (m_ptr->cdis <= 3))
+					{
+						if (rand_int(100) < 40)
+						{
+							int r_idx = rand_int(MAX_R_IDX - 2) + 1;
+							int my, mx;
+							my = m_ptr->fy;
+							mx = m_ptr->fx;
+							delete_monster_idx(i);
+							place_monster_aux(my, mx, r_idx, 0);
+						}
+					}
+				}
+			}
+			break;
+
+		case 9: /* Volatile Teleport */
+			if (catastrophic) {
+				msg_print("The world dissolves around you!");
+				/* Teleport + change level */
+				p_ptr->leaving = TRUE;
+				p_ptr->energy_use = 0;
+			} else {
+				msg_print("Space warps around you!");
+				teleport_player(200);
+			}
+			break;
+	}
+
+	/* Recalculate */
+	p_ptr->update |= (PU_BONUS | PU_MANA);
+	p_ptr->window |= (PW_PLAYER);
+}
+
 void do_cmd_read_scroll(void)
 {
 	if (p_ptr->confused)
@@ -898,6 +1067,17 @@ object_type *item_effect(cptr name, cptr act, bool obvious,
 		success = TRUE;
 		goto done;
 	}
+
+	if (o_ptr->tval == TV_VOLATILE_POTION)
+	{
+		/* Volatile potion incubation */
+		p_ptr->potion_delay = rand_range(3, 8);
+		p_ptr->potion_pending_effect = o_ptr->sval;
+		msg_print("Your stomach churns with volatile energy...");
+		success = TRUE;
+		goto done;
+	}
+
 	if (o_ptr->tval == TV_STRANGE_ARTIFACT)
 	{
 		experimental_use();
@@ -2139,4 +2319,111 @@ void do_cmd_pray(void)
 	}
 
 	p_ptr->god_favor += 25000;
+}
+
+/*
+ * Invoke your deity's power directly.
+ * Costs grace and has a cooldown.
+ * Effect depends on your god's domain and your favor tier.
+ */
+void do_cmd_invoke(void)
+{
+	int god_idx;
+	int effect, dam, req_tier, cd;
+	cptr name;
+	char buf[160];
+	int cost;
+
+	/* Must worship a god */
+	if (p_ptr->pgod == 0)
+	{
+		mprint(MSG_TEMP, "You have no deity to call upon!");
+		return;
+	}
+
+	god_idx = p_ptr->pgod - 1;
+	name = deity_info[god_idx].name;
+	effect = deity_info[god_idx].invoke_effect;
+	dam = deity_info[god_idx].invoke_dam;
+	req_tier = deity_info[god_idx].invoke_tier;
+	cd = deity_info[god_idx].invoke_cooldown;
+
+	/* Check cooldown */
+	if (p_ptr->invoke_cooldown > 0)
+	{
+		sprintf(buf, "You must wait %d more turns before calling upon %s.",
+		        p_ptr->invoke_cooldown, name);
+		mprint(MSG_STUPID, buf);
+		return;
+	}
+
+	/* Check favor tier requirement */
+	compute_favor_tier();
+	if (p_ptr->favor_tier < req_tier)
+	{
+		mformat(MSG_URGENT,
+		        "%s ignores your plea. Your devotion is insufficient.",
+		        name);
+		return;
+	}
+
+	/* Grace cost: higher tier = more expensive */
+	switch (req_tier)
+	{
+		case 1: cost = 150; break;
+		case 2: cost = 300; break;
+		case 3: cost = 600; break;
+		case 4: cost = 1200; break;
+		default: cost = 100; break;
+	}
+
+	if (p_ptr->csp < cost)
+	{
+		mprint(MSG_STUPID, "You lack the spiritual energy to invoke your deity.");
+		return;
+	}
+	p_ptr->csp -= cost;
+
+	/* Deduct god_favor — stronger effects cost more favor */
+	p_ptr->god_favor -= (req_tier * 5000);
+	if (p_ptr->god_favor < -200000) p_ptr->god_favor = -200000;
+
+	/* Set cooldown */
+	p_ptr->invoke_cooldown = cd + rand_int(cd / 2);
+
+	/* Fire the invocation effect */
+	p_ptr->energy_use = 100;
+
+	switch (effect)
+	{
+		/* Dam-based effects fire as player-centered project */
+		case GF_INVOKE_IMMOLATE:
+		case GF_INVOKE_TEMPEST:
+			project(1, 3, p_ptr->py, p_ptr->px, dam, effect, PROJECT_KILL | PROJECT_PLAYER);
+			break;
+
+		/* Buff effects: cast on self */
+		case GF_INVOKE_SHROUD:
+		case GF_INVOKE_RADIANCE:
+		case GF_INVOKE_BLOODLUST:
+		case GF_INVOKE_VERDANT:
+		case GF_INVOKE_STONESKIN:
+		case GF_INVOKE_TIME_WARP:
+		case GF_INVOKE_VOID_GAZE:
+		case GF_INVOKE_MIND_BLAST:
+		case GF_INVOKE_WARP:
+		case GF_INVOKE_AVATAR:
+		case GF_INVOKE_RACIAL_CALL:
+		case GF_INVOKE_BEING:
+		case GF_INVOKE_STASIS:
+			project(0, 0, p_ptr->py, p_ptr->px, dam, effect, PROJECT_PLAYER);
+			break;
+
+		default:
+			mformat(MSG_STUPID, "%s remains silent.", name);
+			break;
+	}
+
+	/* Recompute favor tier after deduction */
+	compute_favor_tier();
 }

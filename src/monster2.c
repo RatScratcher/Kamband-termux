@@ -82,6 +82,9 @@ void delete_monster_idx(int i)
 	/* Free guard data if present */
 	free_guard_data(i);
 
+	/* Free smart AI data if present */
+	free_smart_ai(i);
+
 	/* Wipe the Monster */
 	WIPE(m_ptr, monster_type);
 
@@ -1343,6 +1346,48 @@ void update_monsters(bool full)
  * Check if a monster can move between elevations and apply falling damage.
  * Returns TRUE if the move is allowed.
  */
+
+
+/*
+ * Calculate falling damage for a monster dropping N elevation levels.
+ * Scales with the number of levels dropped:
+ *   1 level  (into a pit)     : 10-20% of max HP
+ *   2 levels (hill to ground) : 25-45% of max HP
+ *   3 levels (hill to pit)    : 45-70% of max HP
+ *   4 levels (cliff to pit)   : 65-95% of max HP
+ */
+int monster_fall_damage(const monster_type *m_ptr, int levels)
+{
+	int pct, damage;
+
+	if (levels <= 0) return 0;
+
+	switch (levels)
+	{
+		case 1:  pct = rand_range(10, 20); break;
+		case 2:  pct = rand_range(25, 45); break;
+		case 3:  pct = rand_range(45, 70); break;
+		default: pct = rand_range(65, 95); break;
+	}
+
+	damage = (m_ptr->maxhp * pct) / 100;
+	if (damage < 1) damage = 1;
+
+	return damage;
+}
+
+
+/*
+ * Can this monster currently fly?  Flying races that have been knocked
+ * out of the sky (MFLAG_GROUNDED) are grounded until death.
+ */
+bool monster_can_fly(const monster_type *m_ptr)
+{
+	if (m_ptr->mflag & MFLAG_GROUNDED) return (FALSE);
+	return ((r_info[m_ptr->r_idx].flags2 & RF2_FLY) ? TRUE : FALSE);
+}
+
+
 bool monster_check_cliff_move(int m_idx, int ny, int nx)
 {
 	monster_type *m_ptr = &m_list[m_idx];
@@ -1355,7 +1400,7 @@ bool monster_check_cliff_move(int m_idx, int ny, int nx)
 	if (old_elev == new_elev) return TRUE;
 
 	/* Flying monsters ignore all cliff constraints */
-	if (r_ptr->flags2 & (RF2_FLY)) return TRUE;
+	if (monster_can_fly(m_ptr)) return TRUE;
 
 	/* Check for access points (Ladders, Stairs, Ramps) */
 	int feat = cave_feat[ny][nx];
@@ -1374,9 +1419,8 @@ bool monster_check_cliff_move(int m_idx, int ny, int nx)
 		int damage;
 		char m_name[80];
 
-		/* Calculate damage: random damage of Max HP per level of drop to reflect the range of damage possible when falling from height, including instant death */
-		damage = rand_int(m_ptr->maxhp ) ;
-		if (damage < (m_ptr->maxhp/2)) damage = m_ptr->maxhp/2;
+		/* Damage scales with the number of levels dropped */
+		damage = monster_fall_damage(m_ptr, old_elev - new_elev);
 
 		if (m_ptr->ml)
 		{
@@ -1410,17 +1454,20 @@ void mon_process_terrain(int m_idx, int y, int x)
 	int feat = cave_feat[y][x];
 
 	/* Flying monsters ignore ground hazards */
-	if (r_ptr->flags2 & RF2_FLY) return;
+	if (monster_can_fly(m_ptr)) return;
 
 	/* Handle Oil */
-	if (feat == FEAT_OIL)
+	if (feat_is_oil(feat))
 	{
 		/* Energy penalty: slower movement */
 		m_ptr->energy -= 50;
 
-		/* Slip check: 50% chance (increased for insects) */
-		int chance = 50;
-		if (strchr("aAsS", r_ptr->d_char)) chance = 80; /* Ants/Spiders hate oil */
+		/* Slip check: a stumble, never a lock-in -- the penalty is
+		 * slowness, not being trapped.  (A heavy accumulating stun here
+		 * would leave monsters unable to act and permanently stuck in
+		 * the patch.) */
+		int chance = 40;
+		if (strchr("aAsS", r_ptr->d_char)) chance = 60; /* Ants/Spiders hate oil */
 
 		if (rand_int(100) < chance)
 		{
@@ -1430,9 +1477,9 @@ void mon_process_terrain(int m_idx, int y, int x)
 				monster_desc(m_name, m_ptr, 0);
 				msg_format("%^s slips on the oil!", m_name);
 			}
-			/* 'Knock out' - heavy stun or temporary sleep */
-			m_ptr->stunned += 10 + rand_int(20);
-			if (m_ptr->stunned > 50) m_ptr->csleep = 5; /* Actually knocked out */
+			/* Light stumble only */
+			m_ptr->stunned += 1 + rand_int(3);
+			if (m_ptr->stunned > 25) m_ptr->stunned = 25;
 		}
 	}
 
@@ -1448,6 +1495,83 @@ void mon_process_terrain(int m_idx, int y, int x)
 				msg_format("%^s loses its footing on the ice!", m_name);
 			}
 			m_ptr->stunned += rand_int(10);
+		}
+	}
+
+	/* Handle Deep Water */
+	if (feat == FEAT_DEEP_WATER)
+	{
+		/* Non-aquatic/non-swimming monsters find deep water difficult */
+		if (!(r_ptr->flags2 & RF2_AQUATIC) && !(r_ptr->flags2 & RF2_SWIM))
+		{
+			/* Energy penalty: 20% slower */
+			m_ptr->energy -= 20;
+
+			/* Drowning: they slowly drown each turn until dead */
+			{
+				bool fear = FALSE;
+				int dam = m_ptr->maxhp * ENV_DAMAGE_PERCENT / 100;
+
+				if (dam < 1) dam = 1;
+				mon_take_hit(m_idx, dam, &fear, " drowns.", FALSE, FALSE);
+			}
+		}
+	}
+
+	/* Handle Acid (streams and sanctum flows) */
+	if (feat == FEAT_ACID || feat == FEAT_FLOW_ACID)
+	{
+		/* Non-acid-immune monsters take serious damage each turn */
+		if (!(r_ptr->flags3 & RF3_IM_ACID))
+		{
+			bool fear = FALSE;
+			int dam = damroll(3, 4) + p_ptr->depth / 3;
+			int pct = m_ptr->maxhp / 10; /* At least 10% max HP per turn */
+			if (pct > dam) dam = pct;
+			mon_take_hit(m_idx, dam, &fear, " is dissolved by the acid.", FALSE, FALSE);
+		}
+	}
+
+	/* Handle Shallow Lava */
+	if (feat == FEAT_SHAL_LAVA)
+	{
+		/* Non-fire-immune monsters take serious damage each turn */
+		if (!(r_ptr->flags3 & RF3_IM_FIRE) && !(r_ptr->flags4 & RF4_BR_FIRE))
+		{
+			bool fear = FALSE;
+			int dam = damroll(4, 4) + p_ptr->depth / 3;
+			int pct = m_ptr->maxhp / 10; /* At least 10% max HP per turn */
+			if (pct > dam) dam = pct;
+			mon_take_hit(m_idx, dam, &fear, " is burned by the lava.", FALSE, FALSE);
+		}
+	}
+
+	/* Handle Deep Lava */
+	if (feat == FEAT_DEEP_LAVA)
+	{
+		/* Non-fire-immune, non-deep-lava monsters take serious damage each turn */
+		if (!(r_ptr->flags3 & RF3_IM_FIRE) && !(r_ptr->flags4 & RF4_BR_FIRE) &&
+		    !(r_ptr->flags2 & RF2_DEEPLAVA))
+		{
+			bool fear = FALSE;
+			int dam = damroll(5, 5) + p_ptr->depth / 3;
+			int pct = m_ptr->maxhp / 10; /* At least 10% max HP per turn */
+			if (pct > dam) dam = pct;
+			mon_take_hit(m_idx, dam, &fear, " is burned by the deep lava.", FALSE, FALSE);
+		}
+	}
+
+	/* Handle Magma seams (only reachable by wall-passing monsters) */
+	if (feat == FEAT_MAGMA || feat == FEAT_MAGMA_H || feat == FEAT_MAGMA_K)
+	{
+		/* Non-fire-immune monsters take serious damage each turn */
+		if (!(r_ptr->flags3 & RF3_IM_FIRE) && !(r_ptr->flags4 & RF4_BR_FIRE))
+		{
+			bool fear = FALSE;
+			int dam = damroll(3, 4) + p_ptr->depth / 3;
+			int pct = m_ptr->maxhp / 10; /* At least 10% max HP per turn */
+			if (pct > dam) dam = pct;
+			mon_take_hit(m_idx, dam, &fear, " is burned by the hot magma.", FALSE, FALSE);
 		}
 	}
 }
@@ -1669,12 +1793,12 @@ void maintain_pet_limit(void)
 		monster_type *m_ptr = &m_list[farthest_idx];
 		char m_name[80];
 
-		/* Get the monster name */
-		monster_desc(m_name, m_ptr, 0);
+		/* Get the monster name (force visible so race is always shown) */
+		monster_desc(m_name, m_ptr, 0x80);
 
 		/* Message */
 		if (character_dungeon)
-			msg_format("The %s leaves to aid other explorers.", m_name);
+			msg_format("%^s leaves to aid other explorers.", m_name);
 
 		/* Remove the monster */
 		delete_monster_idx(farthest_idx);
@@ -1709,6 +1833,7 @@ static bool place_monster_one(int y, int x, int r_idx, int flags)
 
 	monster_type *n_ptr;
 	monster_type monster_type_body;
+
 
 	cptr name;
 
@@ -1924,7 +2049,7 @@ static bool place_monster_one(int y, int x, int r_idx, int flags)
 /*
  * Maximum size of a group of monsters
  */
-#define GROUP_MAX	32
+#define GROUP_MAX	10
 
 
 /*
@@ -1997,8 +2122,19 @@ static bool place_monster_group(int y, int x, int r_idx, int flags)
 			int my = hy + ddy_ddd[i];
 
 			/* Walls and Monsters block flow */
-			if (!cave_empty_bold(my, mx))
-				continue;
+			/* Never place group members on hazardous ground (acid, lava,
+			 * oil, ice, water, pools) -- they would just die or get stuck.
+			 * Aquatic groups may still form in water. */
+			if (flags & MON_ALLOC_AQUATIC)
+			{
+				if (cave_feat[my][mx] != FEAT_SHAL_WATER && cave_feat[my][mx] != FEAT_DEEP_WATER)
+					continue;
+				if (!cave_empty_bold(my, mx)) continue;
+			}
+			else
+			{
+				if (!cave_monster_safe_bold(my, mx)) continue;
+			}
 
 			/* Attempt to place another monster */
 			if (place_monster_one(my, mx, r_idx, flags))
@@ -2088,6 +2224,56 @@ static bool place_monster_aquatic(int r_idx)
 
 
 /*
+ * Option 4: biome-affiliated monster residents.
+ *
+ * set_monster_biome_filter() selects the biome; races are accepted if
+ * they have that biome's elemental affinity.  Stone (the default)
+ * accepts everything, and uniques are never filtered.
+ */
+static byte monster_biome_filter = BIOME_STONE;
+
+void set_monster_biome_filter(byte biome)
+{
+	monster_biome_filter = biome;
+}
+
+static bool monster_biome_okay(int r_idx)
+{
+	monster_race *r_ptr = &r_info[r_idx];
+
+	/* Stone: no filter */
+	if (monster_biome_filter == BIOME_STONE)
+		return (TRUE);
+
+	/* Never filter uniques */
+	if (r_ptr->flags1 & (RF1_UNIQUE))
+		return (TRUE);
+
+	/* Accept races with the biome's elemental affinity */
+	switch (monster_biome_filter)
+	{
+		case BIOME_LAVA:
+			return ((r_ptr->flags3 & (RF3_IM_FIRE | RF3_HURT_COLD)) ||
+			        (r_ptr->flags4 & RF4_BR_FIRE));
+		case BIOME_ICE:
+			return ((r_ptr->flags3 & (RF3_IM_COLD | RF3_HURT_FIRE)) ||
+			        (r_ptr->flags4 & RF4_BR_COLD));
+		case BIOME_SWAMP:
+			return ((r_ptr->flags2 & RF2_AQUATIC) ||
+			        (r_ptr->flags3 & (RF3_RES_WATE | RF3_IM_POIS)) ||
+			        (r_ptr->flags4 & RF4_BR_POIS));
+		case BIOME_FUNGAL:
+			return ((r_ptr->flags3 & RF3_IM_POIS) ||
+			        (r_ptr->flags4 & RF4_BR_POIS) ||
+			        (r_ptr->flags5 & (RF5_BA_POIS | RF5_BO_POIS)));
+		default:
+			return (TRUE);
+	}
+}
+
+
+
+/*
  * Attempt to place a monster of the given race at the given location
  *
  * Note that certain monsters are now marked as requiring "friends".
@@ -2138,8 +2324,9 @@ bool place_monster_aux(int y, int x, int r_idx, int flags)
 	if (r_ptr->flags1 & (RF1_ESCORT) || flags & MON_ALLOC_ESCORT ||
 		flags & MON_ALLOC_PIT || flags & MON_ALLOC_HORDE)
 	{
-		/* Try to place several "escorts" */
-		for (i = 0; i < 50; i++)
+		/* Try to place a few "escorts" (capped so a single trigger yields a
+		 * small, readable encounter rather than a screen-filling horde). */
+		for (i = 0; i < 12; i++)
 		{
 			int nx, ny, z, d = 3;
 			int flags2 = flags;
@@ -2152,9 +2339,20 @@ bool place_monster_aux(int y, int x, int r_idx, int flags)
 				cave_feat[y][x] != FEAT_SHAL_WATER &&
 				cave_feat[y][x] != FEAT_DEEP_WATER) continue;
 
-			/* Require empty grids */
-			if (!cave_empty_bold(ny, nx))
-				continue;
+			/* Require empty, safe ground for the escort (aquatic escorts
+			 * must stay in water). */
+			if (flags & MON_ALLOC_AQUATIC)
+			{
+				if (cave_feat[ny][nx] != FEAT_SHAL_WATER && cave_feat[ny][nx] != FEAT_DEEP_WATER)
+					continue;
+				if (!cave_empty_bold(ny, nx))
+					continue;
+			}
+			else
+			{
+				if (!cave_monster_safe_bold(ny, nx))
+					continue;
+			}
 
 			/* Set the escort index */
 			place_monster_idx = r_idx;
@@ -2190,17 +2388,10 @@ bool place_monster_aux(int y, int x, int r_idx, int flags)
 				flags2 |= MON_ALLOC_PET;
 			}
 
-			/* Place a single escort */
+			/* Place a single escort.  Escorts do not recursively spawn their
+			 * own escorts/groups -- that compounding is what turned a single
+			 * encounter into a 50-800 monster horde. */
 			(void) place_monster_one(ny, nx, z, flags2);
-
-			/* Place a "group" of escorts if needed */
-			if ((r_info[z].flags1 & (RF1_FRIENDS)) ||
-				(r_ptr->flags1 & (RF1_ESCORTS)) ||
-				(flags & MON_ALLOC_GROUP))
-			{
-				/* Place a group of monsters */
-				(void) place_monster_group(ny, nx, z, flags2);
-			}
 		}
 	}
 
@@ -2295,6 +2486,64 @@ bool place_monster(int y, int x, int flags)
 
 
 
+/*
+ * Place one monster affiliated with the current biome filter at (y,x).
+ * Falls back to an unfiltered roll if the biome pool is empty, so
+ * biome sectors never end up depopulated.
+ */
+bool place_biome_resident(int y, int x)
+{
+	bool ret = FALSE;
+
+	if (monster_biome_filter != BIOME_STONE)
+	{
+		get_mon_num_hook = monster_biome_okay;
+		get_mon_num_prep();
+
+		ret = place_monster(y, x, MON_ALLOC_SLEEP);
+
+		get_mon_num_hook = NULL;
+		get_mon_num_prep();
+	}
+
+	/* Fallback: filtered pool empty (or stone filter) */
+	if (!ret)
+		ret = place_monster(y, x, MON_ALLOC_SLEEP);
+
+	return (ret);
+}
+
+/*
+ * Place a monster (with the given allocation flags, e.g. MON_ALLOC_PIT)
+ * restricted to the given biome's resident pool.  Used by pits and nests
+ * (Option 5).  Falls back to an unfiltered roll if the pool is empty.
+ */
+bool place_biome_pit(int y, int x, int flags, byte biome)
+{
+	bool ret = FALSE;
+
+	if (biome != BIOME_STONE)
+	{
+		monster_biome_filter = biome;
+		get_mon_num_hook = monster_biome_okay;
+		get_mon_num_prep();
+
+		ret = place_monster(y, x, flags);
+
+		get_mon_num_hook = NULL;
+		get_mon_num_prep();
+		monster_biome_filter = BIOME_STONE;
+	}
+
+	/* Fallback: biome pool empty (or stone biome) */
+	if (!ret)
+		ret = place_monster(y, x, flags);
+
+	return (ret);
+}
+
+
+
 
 /*
  * XXX XXX XXX Player Ghosts are such a hack, they have been completely
@@ -2369,13 +2618,11 @@ bool alloc_monster(int dis, int flags)
 
 	int rnd = randint(100);
 
-	/* Check that the buffers do not overflow if generating for
-	 * the wilderness. */
-
-	if (p_ptr->inside_special == SPECIAL_WILD &&
-	    m_max >= (MAX_M_IDX * 3) / 4) {
-
-	  return FALSE;
+	/* Check that the buffers do not overflow — stop allocating
+	 * when we're close to MAX_M_IDX (leave room for groups/pits). */
+	if (m_max >= MAX_M_IDX - 100)
+	{
+		return FALSE;
 	}
 
 
@@ -2398,7 +2645,29 @@ bool alloc_monster(int dis, int flags)
 		msg_print("Aquatic Monster.");
 	}
 
-	/* Find a legal, distant, unoccupied, space */
+	/* Use the floor-tile cache for fast random placement (non-aquatic) */
+	if (!(flags & MON_ALLOC_AQUATIC) && floor_tile_count > 0)
+	{
+		for (i = 0; i < 100; i++)
+		{
+			if (!random_floor_location(&y, &x))
+				break;
+
+			/* Require "safe", naked floor grid (non-aquatic only uses the cache) */
+			if (!cave_monster_safe_bold(y, x))
+				continue;
+
+			/* Accept far away grids */
+			if (distance(y, x, py, px) > dis)
+			{
+				/* Attempt to place the monster, allow groups */
+				if (place_monster(y, x, flags))
+					return (TRUE);
+			}
+		}
+	}
+
+	/* Fallback: Find a legal, distant, unoccupied, space */
 	for (i = 0; i < 10000; i++)
 	{
 		/* Pick a location */
@@ -2406,13 +2675,21 @@ bool alloc_monster(int dis, int flags)
 		x = rand_int(DUNGEON_WID);
 
 		/* Require ``water'' grids, if requested. */
-		if (flags & MON_ALLOC_AQUATIC && cave_feat[y][x] != FEAT_SHAL_WATER
-			&& cave_feat[y][x] != FEAT_DEEP_WATER)
-			continue;
+		if (flags & MON_ALLOC_AQUATIC)
+		{
+			if (cave_feat[y][x] != FEAT_SHAL_WATER && cave_feat[y][x] != FEAT_DEEP_WATER)
+				continue;
 
-		/* Require "safe", naked floor grid */
-		if (!cave_safe_bold(y, x))
-			continue;
+			/* Aquatic monsters belong in water: empty is enough */
+			if (!cave_naked_bold(y, x))
+				continue;
+		}
+		else
+		{
+			/* Require "safe" ground: no acid/lava/oil/ice/water/pools */
+			if (!cave_monster_safe_bold(y, x))
+				continue;
+		}
 
 		/* Accept far away grids */
 		if (distance(y, x, py, px) > dis)
@@ -2422,6 +2699,34 @@ bool alloc_monster(int dis, int flags)
 	/* Attempt to place the monster, allow groups */
 	if (place_monster(y, x, flags))
 		return (TRUE);
+
+	/* On flooded levels the aquatic pool can be empty at low depth (there
+	 * are only a few aquatic races and they are all deeper than the early
+	 * levels), so every allocation fails and the level stays nearly empty.
+	 * Fall back to a land monster on safe ground so flooded levels remain
+	 * populated. */
+	if (flags & MON_ALLOC_AQUATIC)
+	{
+		flags &= ~MON_ALLOC_AQUATIC;
+
+		/* Find safe ground and place a normal monster */
+		for (i = 0; i < 10000; i++)
+		{
+			y = rand_int(DUNGEON_HGT);
+			x = rand_int(DUNGEON_WID);
+
+			/* Require "safe" ground */
+			if (!cave_monster_safe_bold(y, x))
+				continue;
+
+			/* Accept far away grids */
+			if (distance(y, x, py, px) > dis)
+				break;
+		}
+
+		if (place_monster(y, x, flags))
+			return (TRUE);
+	}
 
 	/* Nope */
 	return (FALSE);

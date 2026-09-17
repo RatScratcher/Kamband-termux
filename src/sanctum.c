@@ -67,7 +67,18 @@ void interaction_rune(int y, int x)
     int rune_id = cave_feat[y][x] - FEAT_RUNE_A;
     if (rune_id < 0 || rune_id > 4) return;
 
-    /* Check if correct next rune */
+    /*
+     * If the resonance cascade is set up (puzzle_timer tracks it),
+     * dispatch to the cascade handler instead.
+     * puzzle_solution[7] acts as puzzle type marker: 1 = cascade.
+     */
+    if (p_ptr->puzzle_timer > 0 ||
+        p_ptr->puzzle_solution[7] == 1) {
+        interaction_cascade_rune(y, x);
+        return;
+    }
+
+    /* Standard echo-lock logic */
     if (rune_id == p_ptr->puzzle_solution[p_ptr->puzzle_next]) {
         msg_print("The rune glows brightly.");
         p_ptr->puzzle_next++;
@@ -76,7 +87,6 @@ void interaction_rune(int y, int x)
         if (p_ptr->puzzle_solution[p_ptr->puzzle_next] == 255) {
             msg_print("The sequence is complete!");
             open_sanctum_door();
-            /* Disable puzzle? */
             reset_puzzle_state();
         }
     } else {
@@ -129,6 +139,7 @@ static void build_echo_lock(int y, int x)
     }
     p_ptr->puzzle_solution[num_runes] = 255; /* Terminator */
     p_ptr->puzzle_next = 0;
+    p_ptr->puzzle_solution[7] = 0; /* type: echo lock */
 }
 
 /*
@@ -269,6 +280,404 @@ void interaction_plate(int y, int x)
 
 
 /*
+ * ==========================================================================
+ * Puzzle #4: Pressure Grid
+ * ==========================================================================
+ * A 3x3 grid of pressure plates. Each step toggles a plate on/off.
+ * The player must press all 9 plates down to unlock the door.
+ * Stepping on an already-pressed plate resets the puzzle with a zap.
+ *
+ * Uses puzzle_attempt[] bits: bit i (0-8) = plate i is pressed.
+ * puzzle_attempt[0] holds bits 0-7, puzzle_attempt[1] bit 8.
+ */
+
+static int pressure_origin_y = 0;
+static int pressure_origin_x = 0;
+
+static int plate_to_bit(int i) { return (1 << (i % 8)); }
+static int plate_is_down(int plate)
+{
+    if (plate < 8)
+        return (p_ptr->puzzle_attempt[0] & plate_to_bit(plate)) != 0;
+    else
+        return (p_ptr->puzzle_attempt[1] & plate_to_bit(plate)) != 0;
+}
+static void plate_set_down(int plate, int down)
+{
+    if (plate < 8) {
+        if (down)
+            p_ptr->puzzle_attempt[0] |= plate_to_bit(plate);
+        else
+            p_ptr->puzzle_attempt[0] &= ~plate_to_bit(plate);
+    } else {
+        if (down)
+            p_ptr->puzzle_attempt[1] |= plate_to_bit(plate);
+        else
+            p_ptr->puzzle_attempt[1] &= ~plate_to_bit(plate);
+    }
+}
+
+static void build_pressure_grid(int y, int x)
+{
+    int dy, dx, plate = 0;
+    int gy = y - 2;
+    int gx = x - 2;
+
+    pressure_origin_y = gy;
+    pressure_origin_x = gx;
+
+    for (dy = 0; dy < 3; dy++) {
+        for (dx = 0; dx < 3; dx++) {
+            int py = gy + dy;
+            int px = gx + dx;
+            if (in_bounds(py, px) && cave_floor_bold(py, px)) {
+                cave_feat[py][px] = FEAT_PRESSURE_PLATE;
+                plate++;
+            }
+        }
+    }
+
+    /* Initialize all plates as UP */
+    p_ptr->puzzle_attempt[0] = 0;
+    p_ptr->puzzle_attempt[1] = 0;
+
+    /* Mark number of plates in solution */
+    p_ptr->puzzle_solution[0] = plate; /* count of plates */
+    p_ptr->puzzle_next = 0;
+}
+
+void interaction_pressure_plate(int y, int x)
+{
+    int plate = (y - pressure_origin_y) * 3 + (x - pressure_origin_x);
+
+    if (plate < 0 || plate > 8) return;
+
+    if (plate_is_down(plate)) {
+        /* Already pressed - reset the whole puzzle */
+        msg_print("The plates all spring back up with a crackling shock!");
+        take_sanity_hit(damroll(2, 3), "a puzzle backlash");
+        p_ptr->puzzle_attempt[0] = 0;
+        p_ptr->puzzle_attempt[1] = 0;
+        return;
+    }
+
+    plate_set_down(plate, TRUE);
+    msg_print("The plate sinks with a satisfying click.");
+
+    /* Check if all plates are down */
+    {
+        int total = p_ptr->puzzle_solution[0];
+        int pressed = 0;
+        int i;
+        for (i = 0; i < total; i++) {
+            if (plate_is_down(i)) pressed++;
+        }
+        if (pressed >= total) {
+            msg_print("All plates are depressed - the seal shatters!");
+            open_sanctum_door();
+            reset_puzzle_state();
+        }
+    }
+}
+
+
+/*
+ * ==========================================================================
+ * Puzzle #5: Light Reflection
+ * ==========================================================================
+ * A proper beam-reflection puzzle. An emitter fires South.
+ * The player can rotate diagonal mirrors (FEAT_MIRROR_NE, FEAT_MIRROR_NW)
+ * by bumping into them. The beam must reach a crystal to unlock.
+ * Mirrors redirect the beam: '/' (NE) reflects S->E and N->W, E->S and W->N.
+ * '\' (NW) reflects S->W and N->E, W->S and E->N.
+ */
+
+static int reflect_origin_y, reflect_origin_x;
+
+static void build_light_reflection(int y, int x)
+{
+    int i;
+
+    reflect_origin_y = y - 3;
+    reflect_origin_x = x;
+
+    /* Emitter at top, crystal at bottom */
+    cave_feat[y - 3][x] = FEAT_EMITTER;
+    cave_feat[y + 2][x] = FEAT_CRYSTAL;
+
+    /* Place 2-3 mirrors in the path at random */
+    for (i = 0; i < 3; i++) {
+        int my = y - 1 + rand_int(3);
+        int mx = x - 1 + rand_int(3);
+        if (in_bounds(my, mx) && cave_floor_bold(my, mx)) {
+            cave_feat[my][mx] = (rand_int(2)) ? FEAT_MIRROR_NE : FEAT_MIRROR_NW;
+        }
+    }
+
+    /* Puzzle solution: 1 = beam reaches crystal */
+    p_ptr->puzzle_solution[0] = 0; /* unlocked flag */
+    p_ptr->puzzle_next = 0;
+}
+
+static int reflect_beam(int y, int x, int dy, int dx)
+{
+    int cur_y = y;
+    int cur_x = x;
+    int cur_dy = dy;
+    int cur_dx = dx;
+    int dist;
+
+    for (dist = 0; dist < 30; dist++) {
+        cur_y += cur_dy;
+        cur_x += cur_dx;
+
+        if (!in_bounds(cur_y, cur_x)) return FALSE;
+
+        {
+            int feat = cave_feat[cur_y][cur_x];
+
+            if (feat == FEAT_CRYSTAL) return TRUE;
+
+            if (feat == FEAT_MIRROR_NE) {
+                /* '/' - swap direction: S<->E, N<->W */
+                if (cur_dy == 1 && cur_dx == 0)      { cur_dy = 0; cur_dx = 1; }  /* S->E */
+                else if (cur_dy == -1 && cur_dx == 0) { cur_dy = 0; cur_dx = -1; } /* N->W */
+                else if (cur_dy == 0 && cur_dx == 1)  { cur_dy = 1; cur_dx = 0; }  /* E->S */
+                else if (cur_dy == 0 && cur_dx == -1) { cur_dy = -1; cur_dx = 0; } /* W->N */
+                continue;
+            }
+
+            if (feat == FEAT_MIRROR_NW) {
+                /* '\' - swap direction: S<->W, N<->E */
+                if (cur_dy == 1 && cur_dx == 0)      { cur_dy = 0; cur_dx = -1; } /* S->W */
+                else if (cur_dy == -1 && cur_dx == 0) { cur_dy = 0; cur_dx = 1; }  /* N->E */
+                else if (cur_dy == 0 && cur_dx == 1)  { cur_dy = -1; cur_dx = 0; } /* E->N */
+                else if (cur_dy == 0 && cur_dx == -1) { cur_dy = 1; cur_dx = 0; }  /* W->S */
+                continue;
+            }
+
+            /* Hit a wall that isn't a mirror or emitter? */
+            if (!cave_floor_bold(cur_y, cur_x) &&
+                feat != FEAT_SANCTUM_WALL &&
+                feat != FEAT_EMITTER) {
+                return FALSE;
+            }
+        }
+    }
+    return FALSE;
+}
+
+void interaction_mirror(int y, int x)
+{
+    /* Rotate mirror: NE<->NW */
+    if (cave_feat[y][x] == FEAT_MIRROR_NE) {
+        cave_feat[y][x] = FEAT_MIRROR_NW;
+        msg_print("You rotate the mirror.");
+    } else if (cave_feat[y][x] == FEAT_MIRROR_NW) {
+        cave_feat[y][x] = FEAT_MIRROR_NE;
+        msg_print("You rotate the mirror.");
+    }
+
+    /* Check if beam reaches crystal now */
+    if (reflect_beam(reflect_origin_y, reflect_origin_x, 1, 0)) {
+        msg_print("The beam strikes the crystal! The seal shatters!");
+        open_sanctum_door();
+    } else {
+        msg_print("The beam fades before reaching the crystal.");
+    }
+}
+
+
+/*
+ * ==========================================================================
+ * Puzzle #6: Teleport Maze
+ * ==========================================================================
+ * A 5x5 maze where every tile is a teleport trap paired to another tile.
+ * The player must find the correct sequence through the maze to reach
+ * the exit crystal. Touching the crystal opens the door.
+ */
+
+static int maze_origin_y, maze_origin_x;
+static int maze_exit_y, maze_exit_x;
+
+static void build_teleport_maze(int y, int x)
+{
+    int gy = y - 3;
+    int gx = x - 3;
+    int i;
+
+    maze_origin_y = gy;
+    maze_origin_x = gx;
+
+    /* Setup the exit crystal at center-bottom */
+    maze_exit_y = gy + 4;
+    maze_exit_x = gx + 2;
+    cave_feat[maze_exit_y][maze_exit_x] = FEAT_EMITTER;
+    cave_feat[maze_exit_y + 1][maze_exit_x] = FEAT_CRYSTAL;
+
+    /* Place 4-5 gate tiles randomly in the 5x5 area */
+    for (i = 0; i < 5; i++) {
+        int my = gy + rand_int(5);
+        int mx = gx + rand_int(5);
+        if (in_bounds(my, mx) && cave_floor_bold(my, mx) &&
+            !(my == maze_exit_y && mx == maze_exit_x)) {
+            cave_feat[my][mx] = FEAT_MAZE_GATE;
+        }
+    }
+
+    /* Mark "solved" flag in puzzle state */
+    p_ptr->puzzle_solution[0] = 0; /* 0 = not yet found exit */
+    p_ptr->puzzle_solution[7] = 4; /* type: teleport maze */
+}
+
+/*
+ * Teleport to a random cell within the maze
+ */
+static void maze_teleport(void)
+{
+    int ty = maze_origin_y + rand_int(5);
+    int tx = maze_origin_x + rand_int(5);
+
+    /*
+     * 15% chance to land near the exit emitter
+     */
+    if (rand_int(7) == 0) {
+        ty = maze_exit_y - 1 + rand_int(2);
+        tx = maze_exit_x - 1 + rand_int(3);
+    }
+
+    if (in_bounds(ty, tx) && cave_floor_bold(ty, tx)) {
+        msg_print("The maze twists around you...");
+        teleport_player_to(ty, tx);
+    }
+}
+
+void interaction_maze_tile(int y, int x)
+{
+    /* Step on exit emitter */
+    if (y == maze_exit_y && x == maze_exit_x) {
+        msg_print("The crystal pulses with energy as you touch it!");
+        p_ptr->puzzle_solution[0] = 1;
+        msg_print("The seal shatters!");
+        open_sanctum_door();
+        reset_puzzle_state();
+        return;
+    }
+
+    /* Gate tile — teleport randomly */
+    maze_teleport();
+}
+
+
+/*
+ * ==========================================================================
+ * Puzzle #7: Resonance Cascade (Timed Sequence)
+ * ==========================================================================
+ * A timed echo-lock variant. Stepping on the first rune starts a 12-turn
+ * countdown. The player must touch 4 runes in correct order before time
+ * runs out. Failure = psychic backlash + reset. Success = door opens.
+ */
+
+static int cascade_origin_y, cascade_origin_x;
+static int cascade_rune_count;
+
+static void build_resonance_cascade(int y, int x)
+{
+    int num_runes = 4;
+    int runes[4];
+    int i;
+
+    cascade_origin_y = y;
+    cascade_origin_x = x;
+    cascade_rune_count = num_runes;
+
+    /* Place 4 runes */
+    for (i = 0; i < num_runes; i++) {
+        int ry, rx, d = 0;
+        while (d < 100) {
+            ry = rand_spread(y, 3);
+            rx = rand_spread(x, 3);
+            if (in_bounds(ry, rx) && cave_clean_bold(ry, rx)) {
+                cave_feat[ry][rx] = FEAT_RUNE_A + i;
+                runes[i] = i;
+                break;
+            }
+            d++;
+        }
+    }
+
+    /* Shuffle solution */
+    for (i = 0; i < num_runes; i++) {
+        int j = rand_int(num_runes);
+        int temp = runes[i];
+        runes[i] = runes[j];
+        runes[j] = temp;
+    }
+
+    /* Store solution */
+    for (i = 0; i < num_runes; i++) {
+        p_ptr->puzzle_solution[i] = runes[i];
+    }
+    p_ptr->puzzle_solution[num_runes] = 255;
+    p_ptr->puzzle_next = 0;
+
+    /* Timer starts when first rune is touched (handled in interaction) */
+    p_ptr->puzzle_timer = 0;
+    p_ptr->puzzle_solution[7] = 1; /* type marker: cascade */
+}
+
+void interaction_cascade_rune(int y, int x)
+{
+    int rune_id = cave_feat[y][x] - FEAT_RUNE_A;
+
+    if (rune_id < 0 || rune_id > 3) return;
+
+    /* Start timer on first touch */
+    if (p_ptr->puzzle_timer == 0 && p_ptr->puzzle_next == 0) {
+        p_ptr->puzzle_timer = 12;
+        msg_print("The runes begin to resonate! Hurry - the cascade will collapse!");
+    }
+
+    /* Check sequence */
+    if (rune_id == p_ptr->puzzle_solution[p_ptr->puzzle_next]) {
+        msg_print("The rune sings in harmony.");
+        p_ptr->puzzle_next++;
+
+        if (p_ptr->puzzle_solution[p_ptr->puzzle_next] == 255) {
+            msg_print("The cascade reaches crescendo! The seal shatters!");
+            open_sanctum_door();
+            p_ptr->puzzle_timer = 0;
+            reset_puzzle_state();
+        }
+    } else {
+        msg_print("The runes clash in discord! Psychic feedback wracks you!");
+        take_sanity_hit(damroll(3, 5), "a resonance cascade backlash");
+        p_ptr->puzzle_timer = 0;
+        p_ptr->puzzle_next = 0;
+    }
+}
+
+/*
+ * Called from process_world(). Decrements puzzle timer.
+ * If it hits 0 while active, the cascade collapses.
+ */
+void tick_puzzle_timer(void)
+{
+    if (p_ptr->puzzle_timer == 0) return;
+
+    p_ptr->puzzle_timer--;
+
+    if (p_ptr->puzzle_timer == 5)
+        msg_print("The resonance weakens! Only moments remain!");
+    else if (p_ptr->puzzle_timer == 0) {
+        msg_print("The cascade collapses in a wave of psychic static!");
+        take_sanity_hit(damroll(2, 8), "a collapsed resonance cascade");
+        p_ptr->puzzle_next = 0;
+    }
+}
+
+
+/*
  * Build the Sanctum Vault
  */
 void build_sanctum_vault(int y, int x)
@@ -325,7 +734,7 @@ void build_sanctum_vault(int y, int x)
     cave_feat[y][div_x] = FEAT_SANCTUM_DOOR;
 
     /* Pick a puzzle type */
-    int puzzle_type = rand_int(3);
+    int puzzle_type = rand_int(7);
     int p_center_x = x1 + (div_x - x1)/2;
 
     reset_puzzle_state();
@@ -334,8 +743,16 @@ void build_sanctum_vault(int y, int x)
         build_echo_lock(y, p_center_x);
     } else if (puzzle_type == 1) {
         build_flow_conduit(y, p_center_x);
-    } else {
+    } else if (puzzle_type == 2) {
         build_mirror_alignment(y, p_center_x);
+    } else if (puzzle_type == 3) {
+        build_pressure_grid(y, p_center_x);
+    } else if (puzzle_type == 4) {
+        build_light_reflection(y, p_center_x);
+    } else if (puzzle_type == 5) {
+        build_teleport_maze(y, p_center_x);
+    } else {
+        build_resonance_cascade(y, p_center_x);
     }
 
     /* Reward */

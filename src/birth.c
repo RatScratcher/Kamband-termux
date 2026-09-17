@@ -1081,6 +1081,26 @@ static void get_extra(void)
 	{
 		int i;
 		int j;
+		u32b rand_seed = 0;
+		FILE *f = fopen("/dev/urandom", "rb");
+
+		if (f)
+		{
+			if (fread(&rand_seed, sizeof(rand_seed), 1, f) != 1)
+			{
+				rand_seed = 0;
+			}
+			fclose(f);
+		}
+		if (rand_seed == 0)
+		{
+#ifdef SET_UID
+			rand_seed = time(NULL) + getpid();
+#else
+			rand_seed = time(NULL);
+#endif
+		}
+		Rand_state_init(rand_seed);
 
 		for (i = 0; i < MAX_MUTS; i++) p_ptr->mutations[i] = FALSE;
 
@@ -1198,6 +1218,7 @@ static void get_extra(void)
 	}
 
 	p_ptr->inside_special = 0;
+	p_ptr->dream_depth = 0;
 	p_ptr->wilderness_py = 0;
 	p_ptr->wilderness_px = 0;
 	p_ptr->wilderness_depth = 0;
@@ -1206,6 +1227,8 @@ static void get_extra(void)
 	/* Initialize gods info. */
 	p_ptr->grace = 0;
 	p_ptr->pgod = 0;
+	p_ptr->invoke_cooldown = 0;
+	p_ptr->favor_tier = 0;
 
 	p_ptr->luck = 0;
 

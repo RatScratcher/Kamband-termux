@@ -1743,9 +1743,9 @@ player_race race_info[MAX_RACES] = {
 			TERM_YELLOW,
 		'k'},
 
-	{ /* XXX */
+	{
 			"Mutant",
-			{-5, 5, 4, -1, -3, -5},
+			{-2, 4, 3, 0, -2, -4},
 			10, 15, 15, 5, 5, 5, -15, -15,
 			8, 100,
 			14, 6,
@@ -1946,7 +1946,7 @@ player_class class_info[MAX_CLASS] = {
 			"Corrupted",
 			/* Stats: {STR, INT, WIS, DEX, CON, CHR} */
 			/* STR for loot, high INT for spells, lower WIS/DEX */
-			{4, 7, -3, 1, 2, -7},
+			{3, 5, -2, 0, 2, -4},
 
 			/* Skills: dis, dev, sav, stl, srh, fos, thn, thb */
 			/* High 'dev' (Magic Device) for that Superb rating */
@@ -2539,26 +2539,46 @@ cptr deity_affiliation[29] = {
 
 /*
  * Information on gods.
- * { "name", "god_of", grace_deduct., alignment, opposition, rarity, female? }
+ * { "name", "god_of", grace_deduct., alignment, opposition,
+ *   rarity, female?,
+ *   invoke_effect, invoke_dam, invoke_tier, invoke_cooldown,
+ *   quest_r_idx, boon_stat }
+ * invoke_tier: min favor tier needed (0=Damned..4=Chosen)
+ * invoke_cooldown: base turns between invocations
  */
-
 deity deity_info[MAX_GODS] = {
-	{"Chernobog", "Night", 5, GA_NIGHT, GA_DAY, 0, 0},
-	{"Belobog", "Day", 3, GA_DAY, GA_NIGHT, 0, 0},
-	{"Melkor", "Shadow", 6, GA_SHADOW, GA_GOOD, 0, 0},
-	{"Svarog", "Fire", 4, GA_FIRE, GA_WATER, 0, 0},
-	{"Chthon", "Blood", 7, GA_FLESH, GA_STONE, 0, 0},
-	{"Mokosh", "Nature", 2, GA_NATURE, GA_SMARTS, 0, 1},
-	{"Naunet", "Water", 3, GA_WATER, GA_FIRE, 0, 1},
-	{"Voltumna", "Stone", 1, GA_STONE, GA_FLESH, 0, 1},
-	{"Shaitan", "Evil", 9, GA_EVIL, GA_GOOD, 0, 0},
-	{"Amon-Ras", "Good", 2, GA_GOOD, GA_EVIL, 0, 0},
-	{"Apep", "Chaos", 4, GA_CHAOS, GA_NATURE, 0, 0},
-	{"Radogast", "Sun", 3, GA_DAY, GA_EVIL, 0, 0},
-	{"Herovit", "Rage", 8, GA_FLESH, GA_SMARTS, 0, 0},
-	{"Veles", "Beasts", 4, GA_NATURE, GA_STONE, 0, 0},
-	{"Stribog", "Winds", 5, GA_AIR, GA_FIRE, 0, 0},
-	{"Chenti", "Spheres", 4, GA_SMARTS, GA_NATURE, 0, 0},
+	{"Chernobog", "Night", 5, GA_NIGHT, GA_DAY, 0, 0,
+	 GF_INVOKE_SHROUD, 13, 1, 50, 0, 255},
+	{"Belobog", "Day", 3, GA_DAY, GA_NIGHT, 0, 0,
+	 GF_INVOKE_RADIANCE, 10, 1, 40, 0, 255},
+	{"Melkor", "Shadow", 6, GA_SHADOW, GA_GOOD, 0, 0,
+	 GF_INVOKE_SHROUD, 18, 2, 45, 0, 255},
+	{"Svarog", "Fire", 4, GA_FIRE, GA_WATER, 0, 0,
+	 GF_INVOKE_IMMOLATE, 21, 1, 55, 0, 255},
+	{"Chthon", "Blood", 7, GA_FLESH, GA_STONE, 0, 0,
+	 GF_INVOKE_BLOODLUST, 22, 2, 60, 0, 255},
+	{"Mokosh", "Nature", 2, GA_NATURE, GA_SMARTS, 0, 1,
+	 GF_INVOKE_VERDANT, 5, 1, 45, 0, 255},
+	{"Naunet", "Water", 3, GA_WATER, GA_FIRE, 0, 1,
+	 GF_INVOKE_TEMPEST, 15, 1, 50, 0, 255},
+	{"Voltumna", "Stone", 1, GA_STONE, GA_FLESH, 0, 1,
+	 GF_INVOKE_STONESKIN, 300, 1, 70, 0, 255},
+	{"Shaitan", "Evil", 9, GA_EVIL, GA_GOOD, 0, 0,
+	 GF_INVOKE_BLOODLUST, 22, 2, 55, 0, 255},
+	{"Amon-Ras", "Good", 2, GA_GOOD, GA_EVIL, 0, 0,
+	 GF_INVOKE_RADIANCE, 14, 1, 40, 0, 255},
+	{"Apep", "Chaos", 4, GA_CHAOS, GA_NATURE, 0, 0,
+	 GF_INVOKE_VOID_GAZE, 18, 2, 55, 0, 255},
+	{"Radogast", "Sun", 3, GA_DAY, GA_EVIL, 0, 0,
+	 GF_INVOKE_RADIANCE, 22, 2, 45, 0, 255},
+	{"Herovit", "Rage", 8, GA_FLESH, GA_SMARTS, 0, 0,
+	 GF_INVOKE_BLOODLUST, 13, 1, 50, 0, 255},
+	{"Veles", "Beasts", 4, GA_NATURE, GA_STONE, 0, 0,
+	 GF_INVOKE_VERDANT, 7, 2, 40, 0, 255},
+	{"Stribog", "Winds", 5, GA_AIR, GA_FIRE, 0, 0,
+	 GF_INVOKE_TEMPEST, 15, 1, 50, 0, 255},
+	{"Chenti", "Spheres", 4, GA_SMARTS, GA_NATURE, 0, 0,
+	 GF_INVOKE_MIND_BLAST, 14, 2, 45, 0, 255},
 
 	/* 
 	 * These names are now authentic, thank the Gods. 
@@ -2566,18 +2586,28 @@ deity deity_info[MAX_GODS] = {
 	 *  extreme.)
 	 */
 
-	{"Embla", "Time", 5, GA_TIME, GA_INFINITY, 1, 1},
-	{"Oiw", "Infinity", 7, GA_INFINITY, GA_TIME, 1, 0},
-	{"Belenos", "Change", 7, GA_CHANGE, GA_STASIS, 1, 0},
-	{"Blodewedd", "Stasis", 3, GA_STASIS, GA_CHANGE, 1, 1},
+	{"Embla", "Time", 5, GA_TIME, GA_INFINITY, 1, 1,
+	 GF_INVOKE_TIME_WARP, 100, 2, 60, 0, 255},
+	{"Oiw", "Infinity", 7, GA_INFINITY, GA_TIME, 1, 0,
+	 GF_INVOKE_MIND_BLAST, 22, 3, 55, 0, 255},
+	{"Belenos", "Change", 7, GA_CHANGE, GA_STASIS, 1, 0,
+	 GF_INVOKE_TIME_WARP, 80, 1, 55, 0, 255},
+	{"Blodewedd", "Stasis", 3, GA_STASIS, GA_CHANGE, 1, 1,
+	 GF_INVOKE_STASIS, 50, 1, 60, 0, 255},
 
-	{"Monegarn", "Particles", 7, GA_SMALL, GA_LARGE, 2, 0},
-	{"Boann", "Continuity", 4, GA_LARGE, GA_SMALL, 2, 1},
-	{"Njoerd", "Energy", 6, GA_ENERGY, GA_MATTER, 2, 0},
-	{"Skade", "Matter", 4, GA_MATTER, GA_ENERGY, 2, 1},
+	{"Monegarn", "Particles", 7, GA_SMALL, GA_LARGE, 2, 0,
+	 GF_INVOKE_WARP, 20, 2, 50, 0, 255},
+	{"Boann", "Continuity", 4, GA_LARGE, GA_SMALL, 2, 1,
+	 GF_INVOKE_AVATAR, 40, 3, 80, 0, 255},
+	{"Njoerd", "Energy", 6, GA_ENERGY, GA_MATTER, 2, 0,
+	 GF_INVOKE_WARP, 30, 1, 50, 0, 255},
+	{"Skade", "Matter", 4, GA_MATTER, GA_ENERGY, 2, 1,
+	 GF_INVOKE_AVATAR, 30, 2, 75, 0, 255},
 
-	{"Inanna", "Being", 0, GA_BEING, GA_UNBEING, 3, 1},
-	{"Belzebuth", "Unbeing", 9, GA_UNBEING, GA_BEING, 3, 0},
+	{"Inanna", "Being", 0, GA_BEING, GA_UNBEING, 3, 1,
+	 GF_INVOKE_BEING, 55, 3, 90, 0, 255},
+	{"Belzebuth", "Unbeing", 9, GA_UNBEING, GA_BEING, 3, 0,
+	 GF_INVOKE_VOID_GAZE, 33, 3, 60, 0, 255},
 
 	/* These are special "racial" gods for races. */
 	
@@ -3202,7 +3232,7 @@ cptr player_title[MAX_CLASS][PY_MAX_LEVEL / 5] = {
 			"Shadow Lord",
 		},
 
-	/* XXX - Corrupted */
+	/* Corrupted */
 	{
 			"Chaos Slave",
 			"Chaos Serf",
@@ -3458,6 +3488,7 @@ cptr option_text[OPT_MAX] = {
 	"Monsters gain elevation advantage", /* OPT_monster_elevation */
 	"Monsters coordinate attacks", /* OPT_monster_coordination */
 	"Monsters encircle the player", /* OPT_monster_encirclement */
+	"smart_monster_ai", /* OPT_monster_smart_ai */
 	"track_follow",	/* OPT_track_follow */
 	"track_target",	/* OPT_track_target */
 	"smart_learn", /* OPT_smart_learn */
@@ -3501,8 +3532,9 @@ cptr option_text[OPT_MAX] = {
 	"center_running", /* OPT_center_running */
 	"hidden_pet_messages", /* OPT_hidden_pet_messages */
 	"almost_center_player", /* OPT_almost_center_player */
-	NULL,
-	NULL,
+	"monster_few", /* OPT_monster_few */
+	"monster_lots", /* OPT_monster_lots */
+	"show_cover_overlay", /* OPT_show_cover_overlay */
 	NULL
 };
 
@@ -3558,6 +3590,7 @@ cptr option_desc[OPT_MAX] = {
 	"Smart monsters prefer uphill movement", /* OPT_monster_elevation */
 	"Smart monsters command nearby allies", /* OPT_monster_coordination */
 	"Smart monsters spread to surround player", /* OPT_monster_encirclement */
+	"Smart monsters use state-based tactics", /* OPT_monster_smart_ai */
 	"Monsters follow the player (broken)", /* OPT_track_follow */
 	"Monsters target the player (broken)", /* OPT_track_target */
 	"Monsters learn from their mistakes", /* OPT_smart_learn */
@@ -3601,8 +3634,9 @@ cptr option_desc[OPT_MAX] = {
 	"Keep player centered while running (slow)", /* OPT_center_running */
 	"Show messages when hidden pets fight", /* OPT_hidden_pet_messages */
 	"Keep the view closer to centered", /* OPT_almost_center_player */
-	NULL,
-	NULL,
+	"Generate fewer monsters in the dungeon", /* OPT_monster_few */
+	"Generate more monsters in the dungeon", /* OPT_monster_lots */
+	"Highlight cover tiles with bright tactical colors", /* OPT_show_cover_overlay */
 	NULL
 };
 
@@ -3661,6 +3695,7 @@ bool option_norm[OPT_MAX] = {
 	TRUE, /* OPT_monster_elevation */
 	TRUE, /* OPT_monster_coordination */
 	TRUE, /* OPT_monster_encirclement */
+	TRUE, /* OPT_monster_smart_ai */
 	FALSE, /* OPT_track_follow */
 	FALSE, /* OPT_track_target */
 	TRUE, /* OPT_smart_learn */
@@ -3704,8 +3739,9 @@ bool option_norm[OPT_MAX] = {
 	FALSE, /* OPT_center_running */
 	TRUE, /* OPT_hidden_pet_messages */
 	FALSE, /* OPT_almost_center_player */
-	FALSE,
-	FALSE,
+	FALSE, /* OPT_monster_few */
+	FALSE, /* OPT_monster_lots */
+	FALSE, /* OPT_show_cover_overlay */
 	FALSE
 };
 
@@ -3787,14 +3823,12 @@ byte option_page[5][22] = {
 			OPT_track_target,
 			OPT_smart_learn,
 			OPT_smart_cheat,
-			OPT_easy_open,
-			OPT_easy_alter,
-			255,
-			255,
-			255,
-			255,
-			255,
-		255},
+						OPT_easy_open,
+						OPT_easy_alter,
+						OPT_monster_few,
+						OPT_monster_lots,
+						255,
+					},
 
 	/*** Efficiency ***/
 
@@ -3846,6 +3880,7 @@ byte option_page[5][22] = {
 			OPT_artifact_damage,
 			OPT_vault_shops,
 			OPT_conserve_slots,
+			OPT_show_cover_overlay,
 		255}
 };
 
@@ -3927,6 +3962,7 @@ cli_comm cli_info[MAX_COMMANDS] = {
 		call_pets_toggle},
 	{"sacrifice", "god-info", "Sacrifice something", do_cmd_sacrifice},
 	{"pray", NULL, "Pray to your god", do_cmd_pray},
+	{"invoke", "P", "Invoke your deity's power", do_cmd_invoke},
 	{NULL, NULL, NULL}
 };
 

@@ -233,6 +233,10 @@ static void rd_item_body(object_type *o_ptr)
 	/* Save the inscription */
 	if (buf[0])
 		o_ptr->note = quark_add(buf);
+
+	/* Read the turn of death (for corpse trail tracking) — new in 2.1.11 */
+	if (sf_patch >= 11)
+		rd_s16b(&o_ptr->turn_of_death);
 }
 
 
@@ -362,12 +366,13 @@ static object_type *rd_item_store(void)
 /*
  * Read a monster
  */
-static void rd_monster(monster_type * m_ptr, monster_guard_data **guard_out)
+static void rd_monster(monster_type * m_ptr, monster_guard_data **guard_out, smart_ai_meta **smart_out)
 {
 	object_type *o_ptr;
     byte has_guard;
 
     *guard_out = NULL;
+    *smart_out = NULL;
 
 	/* Read the monster race */
 	rd_s16b(&m_ptr->r_idx);
@@ -395,6 +400,17 @@ static void rd_monster(monster_type * m_ptr, monster_guard_data **guard_out)
 	rd_s16b(&m_ptr->random_name_idx);
 	rd_s16b(&m_ptr->mflag);
 
+	/* Read the monster's inventory. */
+	while (1)
+	{
+		o_ptr = rd_item();
+
+		if (!o_ptr)
+			break;
+
+		monster_inven_carry(m_ptr, o_ptr);
+	}
+
     /* Read guard data */
     rd_byte(&has_guard);
     if (has_guard) {
@@ -420,15 +436,32 @@ static void rd_monster(monster_type * m_ptr, monster_guard_data **guard_out)
         *guard_out = guard;
     }
 
-	/* Read the monster's inventory. */
-	while (1)
+	/* Read coord command system data — new in 2.1.11 */
+	if (sf_patch >= 11)
 	{
-		o_ptr = rd_item();
+		byte has_smart;
+		rd_byte(&m_ptr->coord_command);
+		rd_s16b(&m_ptr->coord_arg_y);
+		rd_s16b(&m_ptr->coord_arg_x);
+		rd_s16b(&m_ptr->coord_issuer);
+		rd_s16b(&m_ptr->coord_age);
 
-		if (!o_ptr)
-			break;
+		/* Read encirclement data */
+		rd_byte(&m_ptr->encirclement_role);
 
-		monster_inven_carry(m_ptr, o_ptr);
+		/* Read smart AI meta data */
+		rd_byte(&has_smart);
+		if (has_smart)
+		{
+			smart_ai_meta *smart = ZNEW(smart_ai_meta);
+			rd_byte(&smart->state);
+			rd_s16b(&smart->target_m_idx);
+			rd_s16b(&smart->patience_timer);
+			rd_s16b(&smart->hate_target);
+			rd_s16b(&smart->hate_timer);
+			/* Store in the global array after monster is placed; hold locally */
+			*smart_out = smart;
+		}
 	}
 }
 
@@ -767,6 +800,8 @@ static errr rd_extra(void)
 
 	rd_s32b(&p_ptr->grace);
 	rd_s32b(&p_ptr->god_favor);
+	rd_s16b(&p_ptr->invoke_cooldown);
+	rd_byte(&p_ptr->favor_tier);
 	rd_s32b(&p_ptr->luck);
 	rd_byte(&p_ptr->pgod);
 
@@ -874,6 +909,7 @@ static errr rd_extra(void)
 		for (i = 0; i < 8; i++) rd_byte(&p_ptr->puzzle_solution[i]);
 		for (i = 0; i < 8; i++) rd_byte(&p_ptr->puzzle_attempt[i]);
 		rd_byte(&p_ptr->puzzle_next);
+		rd_byte(&p_ptr->puzzle_timer);
 	}
 	else
 	{
@@ -884,6 +920,7 @@ static errr rd_extra(void)
 			p_ptr->puzzle_attempt[i] = 0;
 		}
 		p_ptr->puzzle_next = 0;
+		p_ptr->puzzle_timer = 0;
 	}
 
 	if (sf_patch >= 3)
@@ -1019,15 +1056,37 @@ static errr rd_inventory(void)
 			continue;
 		}
 
+		/* Save the kind index before inven_carry, because it may free
+		 * o_ptr if the item stacks with an existing inventory entry. */
+		s16b saved_k_idx = o_ptr->k_idx;
+
 		/* Insert into the stack. */
 		foo = inven_carry(o_ptr);
 
 		/* Read equipment slot. */
 		rd_s16b(&slot);
 
-		if (foo && slot >= 0)
+		if (slot >= 0)
 		{
-			equipment[slot] = o_ptr;
+			if (foo)
+			{
+				/* Item was inserted as a new stack. */
+				equipment[slot] = o_ptr;
+			}
+			else
+			{
+				/* Item was stacked into an existing inventory entry and
+				 * o_ptr was freed. Find the absorber by matching k_idx. */
+				object_type *tmp_ptr;
+				for (tmp_ptr = inventory; tmp_ptr != NULL; tmp_ptr = tmp_ptr->next)
+				{
+					if (tmp_ptr->k_idx == saved_k_idx)
+					{
+						equipment[slot] = tmp_ptr;
+						break;
+					}
+				}
+			}
 		}
 	}
 
@@ -1094,6 +1153,7 @@ static errr rd_dungeon(void)
 	/* Header info */
 	rd_s16b(&depth);
 	rd_s16b(&p_ptr->inside_special);
+	rd_s16b(&p_ptr->dream_depth);
 	rd_s16b(&p_ptr->wild_y);
 	rd_s16b(&p_ptr->wild_x);
 	rd_s16b(&p_ptr->wilderness_py);
@@ -1170,6 +1230,7 @@ static errr rd_dungeon(void)
 
 	{
 		int cells_count, cells_total;
+		int y, x;
 		cells_total = DUNGEON_HGT * DUNGEON_WID;
 
 		debug_log("rd_dungeon: start RLE 1 (info)");
@@ -1291,6 +1352,42 @@ static errr rd_dungeon(void)
 			}
 		}
 
+		/* Recompute per-level burning-oil flag for loaded levels */
+		level_has_oil = FALSE;
+		for (y = 0; y < DUNGEON_HGT; y++) {
+			for (x = 0; x < DUNGEON_WID; x++) {
+				if (feat_is_burning_oil(cave_feat[y][x])) {
+					level_has_oil = TRUE;
+					break;
+				}
+			}
+			if (level_has_oil) break;
+		}
+
+		/* Recompute per-level pool timer flag for loaded levels */
+		level_has_pools = FALSE;
+		for (y = 0; y < DUNGEON_HGT; y++) {
+			for (x = 0; x < DUNGEON_WID; x++) {
+				if (feat_is_pool_with_timer(cave_feat[y][x])) {
+					level_has_pools = TRUE;
+					break;
+				}
+			}
+			if (level_has_pools) break;
+		}
+
+		/* Recompute per-level elemental hazard flag (acid/lava streams) for loaded levels */
+		level_has_hazards = FALSE;
+		for (y = 0; y < DUNGEON_HGT; y++) {
+			for (x = 0; x < DUNGEON_WID; x++) {
+				if (feat_is_elemental_hazard(cave_feat[y][x])) {
+					level_has_hazards = TRUE;
+					break;
+				}
+			}
+			if (level_has_hazards) break;
+		}
+
 		debug_log("rd_dungeon: start RLE 4 (sector)");
 
 		cells_count = 0;
@@ -1316,6 +1413,49 @@ static errr rd_dungeon(void)
 
 					cave_sector[cur_y][cur_x] = tmp8u;
 					cells_count++;
+				}
+			}
+		}
+
+		/* Read Biome data if savefile version is 12 or newer */
+		if (sf_patch >= 12)
+		{
+			debug_log("rd_dungeon: start RLE 5 (biome)");
+			cells_count = 0;
+			while (cells_count < cells_total)
+			{
+				/* Grab RLE info */
+				rd_byte(&count);
+				rd_byte(&tmp8u);
+
+				if (count == 0)
+				{
+					if (sf_error) break;
+					continue;
+				}
+
+				/* Apply the RLE info */
+				for (i = 0; i < count; i++)
+				{
+					if (cells_count < cells_total)
+					{
+						int cur_y = cells_count / DUNGEON_WID;
+						int cur_x = cells_count % DUNGEON_WID;
+
+						cave_biome[cur_y][cur_x] = tmp8u;
+						cells_count++;
+					}
+				}
+			}
+		}
+		else
+		{
+			/* Default to Classic Stone biome for older savefiles */
+			for (y = 0; y < DUNGEON_HGT; y++)
+			{
+				for (x = 0; x < DUNGEON_WID; x++)
+				{
+					cave_biome[y][x] = BIOME_STONE;
 				}
 			}
 		}
@@ -1444,7 +1584,8 @@ static errr rd_dungeon(void)
 
 		/* Read the monster */
         monster_guard_data *guard = NULL;
-		rd_monster(n_ptr, &guard);
+        smart_ai_meta *smart = NULL;
+		rd_monster(n_ptr, &guard, &smart);
 
 		/* Place monster in dungeon */
         s16b m_idx = monster_place(n_ptr->fy, n_ptr->fx, n_ptr);
@@ -1452,11 +1593,16 @@ static errr rd_dungeon(void)
 		{
 			note(format("Cannot place monster %d", i));
             if (guard) KILL(guard, monster_guard_data);
+            if (smart) KILL(smart, smart_ai_meta);
 			/* return (162); */
 		}
         else if (guard)
         {
             m_guard[m_idx] = guard;
+        }
+        if (smart)
+        {
+            m_smart_ai[m_idx] = smart;
         }
 	}
 
@@ -1465,13 +1611,14 @@ static errr rd_dungeon(void)
 	/* The dungeon is ready */
 	character_dungeon = TRUE;
 
+	/* Reset old_biome so transition messages trigger after loading */
+	p_ptr->old_biome = 255;
+	p_ptr->old_sector = 255;
+
 	/* Success */
 	return (0);
 }
 
-/*
- * Read a spell.
- */
 
 static void rd_spell(spell * s_ptr)
 {

@@ -728,6 +728,7 @@ static byte object_d_attr(int i)
 			case TV_FOOD:
 				return (food_col[indexx % MAX_SHROOM]);
 			case TV_POTION:
+			case TV_VOLATILE_POTION:
 				return (potion_col[indexx % MAX_COLORS]);
 			case TV_SCROLL:
 				return (scroll_col[indexx % MAX_TITLES]);
@@ -1481,6 +1482,7 @@ void object_desc(char *buf, object_type * o_ptr, int pref, int mode)
 		}
 
 		case TV_POTION:
+		case TV_VOLATILE_POTION:
 		{
 			/* Color the object */
 			modstr = potion_adj[indexx % MAX_COLORS];

@@ -389,7 +389,7 @@ bool make_attack_normal(int m_idx)
 		bool can_reach = FALSE;
 
 		/* 1. Fliers ignore elevation differences */
-		if (r_ptr->flags2 & (RF2_FLY)) can_reach = TRUE;
+		if (monster_can_fly(m_ptr)) can_reach = TRUE;
 
 		/* 2. Check if either is on an access feature (Ladder, Stair, Ramp) */
 		if (!can_reach)

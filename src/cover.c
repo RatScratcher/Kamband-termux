@@ -408,15 +408,39 @@ bool attack_through_cover(int ay, int ax, int ty, int tx, int *damage, int *cove
 
 /*
  * Get color for cover display
+ * Returns intuitive colors: physical cover uses warm colors (yellow→orange→red),
+ * concealment cover uses cool colors (light blue→blue).
  */
 byte get_cover_color(int y, int x, byte base_color)
 {
     int cover = get_cover_at(y, x);
+    int feat = cave_feat[y][x];
 
-    switch (cover) {
-        case COVER_HEAVY: return TERM_L_UMBER;  /* Brown for heavy */
-        case COVER_MEDIUM: return TERM_UMBER;    /* Dark brown for medium */
-        case COVER_LIGHT: return TERM_GREEN;     /* Green for light */
-        default: return base_color;
+    if (cover == COVER_NONE) return base_color;
+
+    /* Determine if this is concealment (fog/smoke) or physical cover */
+    bool is_concealment = (feat == FEAT_FOG || feat == FEAT_FOG_DENSE ||
+                           feat == FEAT_SMOKE || feat == FEAT_CHAOS_FOG ||
+                           feat == FEAT_TALL_GRASS || feat == FEAT_REEDS);
+
+    if (is_concealment)
+    {
+        /* Concealment: blue tones — soft and ethereal */
+        switch (cover) {
+            case COVER_HEAVY:  return TERM_BLUE;
+            case COVER_MEDIUM: return TERM_L_BLUE;
+            case COVER_LIGHT:  return TERM_L_BLUE;
+            default: return base_color;
+        }
+    }
+    else
+    {
+        /* Physical cover: warm colors — intuitive threat gradient */
+        switch (cover) {
+            case COVER_HEAVY:  return TERM_L_RED;    /* Bright red — strongest cover */
+            case COVER_MEDIUM: return TERM_ORANGE;    /* Orange — moderate cover */
+            case COVER_LIGHT:  return TERM_YELLOW;    /* Yellow — light cover */
+            default: return base_color;
+        }
     }
 }

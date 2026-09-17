@@ -196,6 +196,22 @@ s16b temp_x[TEMP_MAX];
 
 
 /*
+ * Floor-tile cache for fast random placement
+ */
+int floor_tile_count;
+s16b *floor_tile_y;
+s16b *floor_tile_x;
+
+/*
+ * Per-level activity flags to skip unnecessary full-grid scans
+ */
+bool level_has_oil;
+bool level_has_boulders;
+bool level_has_pools;
+bool level_has_hazards;
+
+
+/*
  * Number of active macros.
  */
 s16b macro__num;
@@ -353,6 +369,11 @@ s16b cave_when[DUNGEON_HGT][DUNGEON_WID];
 #endif /* MONSTER_FLOW */
 
 /*
+ * The array of cave grid noise values (for smart monster AI)
+ */
+byte cave_noise[DUNGEON_HGT][DUNGEON_WID];
+
+/*
  * The array of cave grids
  */
 cave_type cave[DUNGEON_HGT][DUNGEON_WID];
@@ -371,6 +392,11 @@ u16b cave_info[DUNGEON_HGT][DUNGEON_WID];
  * The array of cave grid sector types
  */
 byte cave_sector[DUNGEON_HGT][DUNGEON_WID];
+
+/*
+ * The array of cave grid biome types
+ */
+byte cave_biome[DUNGEON_HGT][DUNGEON_WID];
 
 /*
  * The array of cave grid feature codes
@@ -417,6 +443,7 @@ monster_type m_list[MAX_M_IDX];
  * The array of guard data
  */
 monster_guard_data *m_guard[MAX_M_IDX];
+smart_ai_meta *m_smart_ai[MAX_M_IDX];
 
 /*
  * The array of monster generators

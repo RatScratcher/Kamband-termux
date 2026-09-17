@@ -762,11 +762,17 @@ void py_pickup(int pickup)
 		/* Check for auto-pickup */
 		if (auto_pickup_okay(item))
 		{
+			int pick_tval = item->tval;
+			int pick_sval = item->sval;
+
 			/* Message */
 			msg_format("You pick up %s.", o_name);
 
 			/* Pick up the object */
 			(void) inven_carry(item);
+
+			/* Lua event: item picked up */
+			lua_on_item_pickup(pick_tval, pick_sval);
 		}
 	}
 
@@ -1397,6 +1403,7 @@ void hit_trap(int y, int x)
 		case FEAT_TRAP_BOULDER_START:
 		{
 			int len[4]; /* 0=S, 1=N, 2=E, 3=W (using dirs array order) */
+			int corr[4]; /* corridor-like tiles (walls on both sides) per direction */
 			int dirs[4]; /* 2, 8, 6, 4 */
 			int d, i;
 			int spawn_y = y, spawn_x = x;
@@ -1411,22 +1418,41 @@ void hit_trap(int y, int x)
 				int dir = dirs[d];
 				int dy = ddy[dir];
 				int dx = ddx[dir];
+				int walled = 0;
 
 				len[d] = 0;
 				for (i = 1; i < 100; i++)
 				{
 					int ty = y + dy * i;
 					int tx = x + dx * i;
+					bool lf, rf;
+
 					if (!in_bounds(ty, tx)) break;
 					if (!cave_floor_bold(ty, tx)) break;
 					len[d]++;
+
+					/* Count corridor-like tiles: walls (or map edge) on
+					 * both perpendicular sides, so the boulder only runs
+					 * down one-tile-wide corridors, not open areas */
+					if (dir == 2 || dir == 8) /* NS run: check E/W neighbours */
+					{
+						lf = in_bounds(ty, tx - 1) && cave_floor_bold(ty, tx - 1);
+						rf = in_bounds(ty, tx + 1) && cave_floor_bold(ty, tx + 1);
+					}
+					else /* EW run: check N/S neighbours */
+					{
+						lf = in_bounds(ty - 1, tx) && cave_floor_bold(ty - 1, tx);
+						rf = in_bounds(ty + 1, tx) && cave_floor_bold(ty + 1, tx);
+					}
+					if (!lf && !rf) walled++;
 				}
+				corr[d] = walled;
 			}
 
 			/* NS Axis */
 			if (len[0] + len[1] >= len[2] + len[3])
 			{
-				if (len[0] + len[1] >= 10) /* Threshold */
+				if (len[0] + len[1] >= 10 && (corr[0] + corr[1]) * 3 >= (len[0] + len[1]) * 2)
 				{
 					/* Pick further end */
 					if (len[0] > len[1]) /* South is further */
@@ -1448,7 +1474,7 @@ void hit_trap(int y, int x)
 			/* EW Axis */
 			else
 			{
-				if (len[2] + len[3] >= 10)
+				if (len[2] + len[3] >= 10 && (corr[2] + corr[3]) * 3 >= (len[2] + len[3]) * 2)
 				{
 					if (len[2] > len[3]) /* East is further */
 					{
@@ -1465,12 +1491,33 @@ void hit_trap(int y, int x)
 				}
 			}
 
+			/* The trap mechanism is spent either way -- clear the tile so
+			 * the boulder can roll the full length of the corridor */
+			cave_set_feat(y, x, FEAT_FLOOR);
+
 			if (boulder_feat)
 			{
+				/* Flatten anything standing on the spawn tile
+				 * (wall-walkers are unaffected) */
+				if (cave_m_idx[spawn_y][spawn_x] > 0)
+				{
+					int m_idx = cave_m_idx[spawn_y][spawn_x];
+					monster_type *m_ptr = &m_list[m_idx];
+					monster_race *r_ptr = &r_info[m_ptr->r_idx];
+
+					if (!(r_ptr->flags2 & RF2_PASS_WALL))
+					{
+						bool fear = FALSE;
+						char m_name[80];
+
+						monster_desc(m_name, m_ptr, 0);
+						msg_format("%^s is flattened.", m_name);
+						mon_take_hit(m_idx, 50000, &fear, " is flattened.", FALSE, FALSE);
+					}
+				}
+
 				msg_print("You hear a low rumble... a massive boulder is careening toward you!");
 				cave_set_feat(spawn_y, spawn_x, boulder_feat);
-				note_spot(spawn_y, spawn_x);
-				lite_spot(spawn_y, spawn_x);
 				p_ptr->update |= (PU_VIEW | PU_LITE | PU_FLOW | PU_MONSTERS);
 			}
 			else
@@ -1714,6 +1761,12 @@ void py_attack(int y, int x)
 
 	/* Travelling Merchant Logic */
 	if (m_ptr->r_idx == R_IDX_MERCHANT) {
+		/* Don't open a store within a store vault */
+		if (p_ptr->inside_special == SPECIAL_STORE)
+		{
+			msg_print("The merchant is busy elsewhere.");
+			return;
+		}
 		/* Hack -- use Black Market */
 		do_cmd_store_aux(6);
 		return;
@@ -2039,7 +2092,7 @@ static bool monster_can_enter(int m_idx, int y, int x)
 		if ((feat == FEAT_DEEP_WATER) &&
 			!(r_ptr->flags2 & RF2_SWIM) &&
 			!(r_ptr->flags2 & RF2_PASS_WALL) &&
-			!(r_ptr->flags2 & RF2_FLY) &&
+			!monster_can_fly(m_ptr) &&
 			!(r_ptr->flags2 & RF2_AQUATIC))
 		{
 			do_move = FALSE;
@@ -2049,7 +2102,7 @@ static bool monster_can_enter(int m_idx, int y, int x)
 		else if ((feat == FEAT_DEEP_LAVA) &&
 			!(r_ptr->flags2 & RF2_DEEPLAVA) &&
 			!(r_ptr->flags2 & RF2_PASS_WALL) &&
-			!(r_ptr->flags2 & RF2_FLY))
+			!monster_can_fly(m_ptr))
 		{
 			do_move = FALSE;
 		}
@@ -2058,7 +2111,7 @@ static bool monster_can_enter(int m_idx, int y, int x)
 		else if ((feat == FEAT_SHAL_LAVA) &&
 			!(r_ptr->flags3 & RF3_IM_FIRE) &&
 			!(r_ptr->flags2 & RF2_PASS_WALL) &&
-			!(r_ptr->flags2 & RF2_FLY))
+			!monster_can_fly(m_ptr))
 		{
 			do_move = FALSE;
 		}
@@ -2215,11 +2268,10 @@ void move_player(int dir, int jumping)
 		    int src_elev = get_elevation(py, px);
 		    int dest_elev = get_elevation(y, x);
 		    int feat = cave_feat[y][x];
+		    int src_feat = cave_feat[py][px];
 
 		    /* If changing elevation, check if the tile is a 'Safe Transit' feature */
-		    bool is_safe_transit = (feat == FEAT_RAMP || feat == FEAT_LADDER ||
-		                            feat == FEAT_STAIRS || feat == FEAT_ROPE ||
-		                            feat == FEAT_SLOPE || feat == FEAT_ESCAPE_PIT);
+		    bool is_safe_transit = (is_elevation_access(feat) || is_elevation_access(src_feat));
 
 		    if (src_elev != dest_elev && !is_safe_transit)
 		    {
@@ -2381,9 +2433,11 @@ void move_player(int dir, int jumping)
 			hit_trap(y, x);
 		}
 
-		/* Landed on a visible trap */
-		else if (cave_feat[y][x] >= FEAT_TRAP_HEAD &&
-			cave_feat[y][x] <= FEAT_TRAP_TAIL && !p_ptr->flying)
+		/* Landed on a visible trap (regular traps, plus the special
+		 * traps -- mana/dark/crushing/magnetism/gravity/boulder) */
+		else if (!p_ptr->flying &&
+			((cave_feat[y][x] >= FEAT_TRAP_HEAD && cave_feat[y][x] <= FEAT_TRAP_TAIL) ||
+			 (cave_feat[y][x] >= FEAT_TRAP_MANA && cave_feat[y][x] <= FEAT_TRAP_BOULDER_START)))
 		{
 			disturb(0, 0);
 			hit_trap(y, x);
@@ -2398,18 +2452,29 @@ void move_player(int dir, int jumping)
             interaction_plate(y, x);
         } else if (cave_feat[y][x] == FEAT_WHISPERING_IDOL) {
             interaction_idol(y, x);
+        } else if (cave_feat[y][x] == FEAT_PRESSURE_PLATE) {
+            interaction_pressure_plate(y, x);
+        } else if (cave_feat[y][x] == FEAT_MIRROR_NE ||
+                   cave_feat[y][x] == FEAT_MIRROR_NW) {
+            interaction_mirror(y, x);
+        } else if (cave_feat[y][x] == FEAT_MAZE_GATE) {
+            interaction_maze_tile(y, x);
+        } else if (cave_feat[y][x] == FEAT_EMITTER &&
+                   p_ptr->puzzle_solution[7] == 4) {
+            /* Teleport maze exit emitter */
+            interaction_maze_tile(y, x);
         }
 
 		/* Landed on acid */
-		else if (cave_feat[y][x] == FEAT_ACID && !p_ptr->flying &&
-			!p_ptr->immune_acid)
+		else if ((cave_feat[y][x] == FEAT_ACID || cave_feat[y][x] == FEAT_FLOW_ACID) &&
+			!p_ptr->flying && !p_ptr->immune_acid)
 		{
-			int dam = damroll(2, 2) + p_ptr->depth / 5;
+			int dam = damroll(3, 4) + p_ptr->depth / 3;
 			acid_dam(dam, "a pool of acid");
 		}
 
 		/* Landed on oil */
-		else if (cave_feat[y][x] == FEAT_OIL && !p_ptr->flying)
+		else if (feat_is_oil(cave_feat[y][x]) && !p_ptr->flying)
 		{
 			p_ptr->energy_use += 50; /* Slowed */
 			if (randint(2) == 1) {
@@ -2429,7 +2494,7 @@ void move_player(int dir, int jumping)
 		}
 
 		/* Landed on burning oil */
-		else if (cave_feat[y][x] == FEAT_OIL_BURNING && !p_ptr->flying &&
+		else if (feat_is_burning_oil(cave_feat[y][x]) && !p_ptr->flying &&
 			!p_ptr->immune_fire)
 		{
 			int dam = damroll(2, 2) + p_ptr->depth / 5;
@@ -2490,9 +2555,11 @@ void move_player(int dir, int jumping)
         /* Dream Portal */
         else if (cave_feat[y][x] == FEAT_DREAM_PORTAL) {
             if (get_check("Enter the dream realm? ")) {
+                p_ptr->dream_depth = p_ptr->depth;
                 p_ptr->inside_special = SPECIAL_DREAM;
                 p_ptr->leaving = TRUE;
                 p_ptr->depth++;
+                lua_on_dream_enter();
                 msg_print("You fall into a deep slumber...");
             }
         }
@@ -2500,9 +2567,11 @@ void move_player(int dir, int jumping)
         /* Dream Exit */
         else if (cave_feat[y][x] == FEAT_DREAM_EXIT) {
             if (get_check("Wake up? ")) {
+                if (p_ptr->dream_depth)
+                    p_ptr->depth = p_ptr->dream_depth + 1;
+                p_ptr->dream_depth = 0;
                 p_ptr->inside_special = 0;
                 p_ptr->leaving = TRUE;
-                p_ptr->depth++;
                 msg_print("You wake up.");
             }
         }

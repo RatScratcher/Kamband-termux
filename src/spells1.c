@@ -781,6 +781,9 @@ void take_hit(int dam, cptr kb_str)
 	/* Disturb */
 	disturb(1, 0);
 
+	/* Lua event: player damaged */
+	lua_on_player_damage(dam, 0);
+
 	/* Mega-Hack -- Apply "invulnerability" */
 	if (p_ptr->invuln && (dam < 9000))
 		return;
@@ -818,6 +821,9 @@ void take_hit(int dam, cptr kb_str)
 
 		/* Note death */
 		p_ptr->is_dead = TRUE;
+
+		/* Lua event: player died */
+		lua_on_player_death();
 
 		/* Leaving */
 		p_ptr->leaving = TRUE;
@@ -1682,15 +1688,15 @@ static void apply_nexus(monster_type * m_ptr)
 
 /*
  * Split the damage between physical/mental and apply it.
+ * Changed to pure physical damage — sanity is only damaged by
+ * explicit mental attack effects (GF_BRAIN_SMASH, GF_MIND_BLAST,
+ * GF_CAUSE_INSANITY, RBE_INSANITY), not by weird damage types
+ * like nether/chaos/nexus/time/quake.
  */
 
 static void apply_weird_damage(int dam, cptr killer)
 {
-	int perc = randint(100);
-	int sand = perc * dam / 100;
-
-	take_sanity_hit(sand, killer);
-	take_hit(dam - sand, killer);
+	take_hit(dam, killer);
 }
 
 
@@ -2125,10 +2131,9 @@ static void project_f_ignite(int y, int x)
 		cave_set_feat(y, x, FEAT_SHAL_WATER);
 		return;
 	}
-	if (*feat == FEAT_OIL)
+	if (feat_is_oil(*feat))
 	{
-		cave_set_feat(y, x, FEAT_OIL_BURNING);
-		cave[y][x].fuel = 10 + rand_int(11);
+		ignite_oil_tile(y, x);
 		cave_info[y][x] |= CAVE_TEMP;
 	}
 }
@@ -2241,7 +2246,7 @@ static bool project_f(int who, int r, int y, int x, int dam, int typ)
 				project_water_clear(y, x);
 			}
 			project_f_ignite(y, x);
-			if (*feat == FEAT_OIL)
+			if (feat_is_burning_oil(*feat))
 			{
 				msg_print("The oil erupts into flames!");
 				lite_spot(y, x);
@@ -2298,10 +2303,9 @@ static bool project_f(int who, int r, int y, int x, int dam, int typ)
 
 		case GF_ELEC:
 		{
-			if (*feat == FEAT_OIL)
+			if (feat_is_oil(*feat))
 			{
-				cave_set_feat(y, x, FEAT_OIL_BURNING);
-				cave[y][x].fuel = 10 + rand_int(11);
+				ignite_oil_tile(y, x);
 				cave_info[y][x] |= CAVE_TEMP;
 				obvious = TRUE;
 			}
@@ -2732,17 +2736,13 @@ bool telekinetic_toss_aux(int y, int x, int ny, int nx, s16b target_o_idx, bool 
 			return FALSE;
 		}
 
-		/* Case: Wall */
-		if (!cave_floor_bold(ny, nx))
-		{
-			bool fear = FALSE;
-			int dam = damroll(10, 6);
-			msg_format("%^s slams into the wall!", m_name);
-			mon_take_hit(m_idx, dam, &fear, " is crushed.", TRUE, FALSE);
-			return TRUE;
-		}
+		/* Announce the throw up front so the impact/damage messages that
+		 * follow (wall slam, burning in the stream, death) read in the
+		 * right order: hurl first, then the consequences. */
+		msg_format("You seize %s and hurl them!", m_name);
+
 		/* Case: Occupied by Monster */
-		else if (cave_m_idx[ny][nx] > 0)
+		if (cave_m_idx[ny][nx] > 0)
 		{
 			int target_m_idx = cave_m_idx[ny][nx];
 			monster_type *target_ptr;
@@ -2789,8 +2789,10 @@ bool telekinetic_toss_aux(int y, int x, int ny, int nx, s16b target_o_idx, bool 
 
 			return TRUE;
 		}
-		/* Case: Empty (or Player, handled by swap) */
-		else
+		/* Case: Elemental stream / hazard destination -- drop the monster in */
+		else if (cave_feat[ny][nx] == FEAT_SHAL_LAVA || cave_feat[ny][nx] == FEAT_DEEP_LAVA ||
+			cave_feat[ny][nx] == FEAT_ACID || feat_is_oil(cave_feat[ny][nx]) ||
+			cave_feat[ny][nx] == FEAT_SHAL_WATER || cave_feat[ny][nx] == FEAT_DEEP_WATER)
 		{
 			/* Move */
 			monster_swap(y, x, ny, nx);
@@ -2814,7 +2816,7 @@ bool telekinetic_toss_aux(int y, int x, int ny, int nx, s16b target_o_idx, bool 
 				}
 				project(0, 0, ny, nx, damroll(5, 10), GF_ACID, PROJECT_KILL);
 			}
-			else if (cave_feat[ny][nx] == FEAT_OIL)
+			else if (feat_is_oil(cave_feat[ny][nx]))
 			{
 				msg_format("%^s is covered in oil!", m_name);
 				m_ptr->mflag |= MFLAG_OIL_SOAKED;
@@ -2828,6 +2830,28 @@ bool telekinetic_toss_aux(int y, int x, int ny, int nx, s16b target_o_idx, bool 
 					m_ptr->mflag &= ~(MFLAG_OIL_SOAKED);
 				}
 			}
+
+			return TRUE;
+		}
+		/* Case: Wall -- slam the monster into it */
+		else if (!cave_floor_bold(ny, nx))
+		{
+			bool fear = FALSE;
+			int dam = damroll(10, 6);
+			msg_format("%^s slams into the wall!", m_name);
+			mon_take_hit(m_idx, dam, &fear, " is crushed.", TRUE, FALSE);
+			return TRUE;
+		}
+		/* Case: Empty floor */
+		else
+		{
+			/* Move */
+			monster_swap(y, x, ny, nx);
+
+			/* Update visual feedback */
+			update_mon(m_idx, TRUE);
+			lite_spot(y, x);
+			lite_spot(ny, nx);
 
 			/* Check for a trap: Override pet safety */
 			if (cave_feat[ny][nx] >= FEAT_TRAP_HEAD && cave_feat[ny][nx] <= FEAT_TRAP_TAIL)
@@ -3001,10 +3025,9 @@ static bool project_o(int who, int r, int y, int x, int dam, int typ)
 					cave_set_feat(y, x, FEAT_SHAL_WATER);
 					obvious = TRUE;
 				}
-				else if (cave_feat[y][x] == FEAT_OIL)
+				else if (feat_is_oil(cave_feat[y][x]))
 				{
-					cave_set_feat(y, x, FEAT_OIL_BURNING);
-					cave[y][x].fuel = 10 + rand_int(11);
+					ignite_oil_tile(y, x);
 					cave_info[y][x] |= CAVE_TEMP;
 					obvious = TRUE;
 				}
@@ -3396,6 +3419,24 @@ static bool project_o(int who, int r, int y, int x, int dam, int typ)
 				break;
 			}
 
+			/* Bone Armor — consume corpse for temp AC (Necromancer) */
+			case GF_BONE_ARMOR:
+			{
+				if (o_ptr && o_ptr->tval == TV_CORPSE)
+				{
+					int duration = dam > 0 ? dam : 50 + p_ptr->lev * 5;
+					msg_print("The corpse crumbles into bone plates that fuse to your skin.");
+					set_shield(p_ptr->shield + duration);
+					do_kill = TRUE;
+					obvious = TRUE;
+				}
+				else
+				{
+					msg_print("You need a corpse to animate.");
+				}
+				break;
+			}
+
 /* Telekinetic Toss for Items */
 case GF_TELEKINESIS:
 {
@@ -3627,6 +3668,18 @@ static bool project_m(int who, int r, int y, int x, int dam, int typ)
 	name = (r_name + r_ptr->name);
 	if (m_ptr->ml)
 		seen = TRUE;
+
+	/* Infighting: smart monster hit by another monster's spell */
+	if ((who > 0) && !m_ptr->is_pet)
+	{
+		monster_type *attacker = &m_list[who];
+		if (!attacker->is_pet &&
+		    (r_ptr->flags2 & RF2_SMART) &&
+		    !(r_ptr->flags2 & RF2_STUPID))
+		{
+			trigger_infighting(cave_m_idx[y][x], who);
+		}
+	}
 
 	if ((r_ptr->flags7 & (RF7_ANCIENT)))
 	{
@@ -5044,6 +5097,39 @@ static bool project_m(int who, int r, int y, int x, int dam, int typ)
 			break;
 		}
 
+
+			/* Drain Life — heal caster for portion of damage dealt (Necromancer) */
+			case GF_DRAIN_LIFE:
+			{
+				int heal_amt = dam / 2;
+				if (heal_amt < 1) heal_amt = 1;
+				hp_player(heal_amt);
+				note_dies = " expires, lifeforce drained.";
+				obvious = TRUE;
+				break;
+			}
+
+			/* Corpse Explosion — damage and detonate if killed (Necromancer) */
+			case GF_CORPSE_EXPLOSION:
+			{
+				/* Apply necrotic damage directly */
+				m_ptr->hp -= dam;
+				obvious = TRUE;
+				/* If killed by this damage, explode */
+				if (m_ptr->hp < 0)
+				{
+					note_dies = " erupts in a shower of bone!";
+					/* AoE shard blast */
+					project(0, 2, y, x, damroll(5, 10), GF_SHARD,
+						PROJECT_KILL);
+				}
+				else
+				{
+					note = " shudders.";
+				}
+				dam = 0; /* Don't apply damage again */
+				break;
+			}
 
 		/* Telekinetic Toss for Monsters */
 		case GF_TELEKINESIS:
@@ -6727,6 +6813,20 @@ static bool project_p(int who, int r, int y, int x, int dam, int typ)
 			break;
 		}
 
+		case GF_LICH_FORM:
+		{
+			int dur = dam > 0 ? dam : 50 + p_ptr->lev * 3;
+			msg_print("Your flesh withers! You become a lich!");
+			set_hero(p_ptr->hero + dur);
+			set_shero(p_ptr->shero + dur);
+			set_shield(p_ptr->shield + dur);
+			set_poisoned(0);
+			set_blind(0);
+			set_confused(0);
+			set_afraid(0);
+			break;
+		}
+
 		case GF_BERSERK:
 		{
 			if (fuzzy)
@@ -7306,6 +7406,237 @@ static bool project_p(int who, int r, int y, int x, int dam, int typ)
 			break;
 		}
 
+		/* Deity Invocation: Shroud — darkness + fear aura */
+		case GF_INVOKE_SHROUD:
+		{
+			int i;
+			msg_print("Darkness folds around you like a cloak!");
+			set_shield(p_ptr->shield + 30 + p_ptr->lev);
+			/* Fear nearby monsters */
+			for (i = 1; i < m_max; i++)
+			{
+				monster_type *m_ptr = &m_list[i];
+				if (!m_ptr->r_idx) continue;
+				if (distance(p_ptr->py, p_ptr->px, m_ptr->fy, m_ptr->fx) > 8) continue;
+				if (m_ptr->csleep) continue;
+				fear_monster(i, 10 + dam);
+			}
+			dam = 0;
+			break;
+		}
+
+		/* Deity Invocation: Radiance — light room + blind enemies */
+		case GF_INVOKE_RADIANCE:
+		{
+			int y, x;
+			msg_print("A brilliant radiance erupts from you!");
+			for (y = p_ptr->py - 5; y <= p_ptr->py + 5; y++)
+			{
+				for (x = p_ptr->px - 5; x <= p_ptr->px + 5; x++)
+				{
+					if (!in_bounds(y, x)) continue;
+					cave_info[y][x] |= CAVE_GLOW;
+					if (cave_m_idx[y][x] > 0) {
+						monster_type *m_ptr = &m_list[cave_m_idx[y][x]];
+						if (m_ptr->r_idx) m_ptr->csleep = 0;
+					}
+				}
+			}
+			/* Blind nearby foes */
+			project(0, 3, p_ptr->py, p_ptr->px, dam, GF_LITE_WEAK, PROJECT_KILL);
+			dam = 0;
+			break;
+		}
+
+		/* Deity Invocation: Immolate — self-centered fire ball */
+		case GF_INVOKE_IMMOLATE:
+		{
+			msg_print("You erupt in divine flames!");
+			project(0, 3, p_ptr->py, p_ptr->px, dam, GF_FIRE, PROJECT_KILL);
+			dam = 0;
+			break;
+		}
+
+		/* Deity Invocation: Bloodlust — damage visible + heal */
+		case GF_INVOKE_BLOODLUST:
+		{
+			int i, hit = 0;
+			msg_print("Blood-red energy lashes out from you!");
+			for (i = 1; i < m_max; i++)
+			{
+				monster_type *m_ptr = &m_list[i];
+				if (!m_ptr->r_idx) continue;
+				if (!player_has_los_bold(m_ptr->fy, m_ptr->fx)) continue;
+				if (distance(p_ptr->py, p_ptr->px, m_ptr->fy, m_ptr->fx) > 7) continue;
+				m_ptr->hp -= damroll(1, dam);
+				hit++;
+			}
+			if (hit > 0) {
+				hp_player(hit * 3);
+				msg_print("You drink deep of the spilled life!");
+			}
+			dam = 0;
+			break;
+		}
+
+		/* Deity Invocation: Verdant — summon friendly plants/creatures */
+		case GF_INVOKE_VERDANT:
+		{
+			int i, count = (dam > 0) ? dam : 2;
+			msg_print("Verdant growth erupts around you!");
+			for (i = 0; i < count; i++)
+			{
+				int my = p_ptr->py + rand_spread(0, 3);
+				int mx = p_ptr->px + rand_spread(0, 3);
+				if (in_bounds(my, mx) && cave_empty_bold(my, mx)) {
+					(void)alloc_monster(10 + p_ptr->lev, TRUE);
+				}
+			}
+			dam = 0;
+			break;
+		}
+
+		/* Deity Invocation: Tempest — lightning AoE */
+		case GF_INVOKE_TEMPEST:
+		{
+			msg_print("A divine tempest howls around you!");
+			project(0, 3, p_ptr->py, p_ptr->px, dam, GF_ELEC, PROJECT_KILL);
+			dam = 0;
+			break;
+		}
+
+		/* Deity Invocation: Stoneskin — massive shield + AC */
+		case GF_INVOKE_STONESKIN:
+		{
+			msg_print("Your skin hardens into living stone!");
+			set_shield(p_ptr->shield + dam);
+			set_oppose_acid(p_ptr->oppose_acid + dam);
+			set_oppose_cold(p_ptr->oppose_cold + dam);
+			set_oppose_elec(p_ptr->oppose_elec + dam);
+			set_oppose_fire(p_ptr->oppose_fire + dam);
+			dam = 0;
+			break;
+		}
+
+		/* Deity Invocation: Time Warp — haste self */
+		case GF_INVOKE_TIME_WARP:
+		{
+			msg_print("Time slows to a crawl around you!");
+			set_fast(p_ptr->fast + dam);
+			set_hero(p_ptr->hero + dam);
+			dam = 0;
+			break;
+		}
+
+		/* Deity Invocation: Void Gaze — phase+confuse all visible enemies */
+		case GF_INVOKE_VOID_GAZE:
+		{
+			int i;
+			msg_print("You gaze into the void — and it gazes back!");
+			for (i = 1; i < m_max; i++)
+			{
+				monster_type *m_ptr = &m_list[i];
+				if (!m_ptr->r_idx) continue;
+				if (!player_has_los_bold(m_ptr->fy, m_ptr->fx)) continue;
+				if (distance(p_ptr->py, p_ptr->px, m_ptr->fy, m_ptr->fx) > 10) continue;
+				m_ptr->confused += dam;
+				teleport_away(i, 10);
+			}
+			dam = 0;
+			break;
+		}
+
+		/* Deity Invocation: Mind Blast — psi damage as ball */
+		case GF_INVOKE_MIND_BLAST:
+		{
+			msg_print("A wave of psychic force erupts from your mind!");
+			project(0, 2, p_ptr->py, p_ptr->px, dam, GF_PSIONIC_SPARK, PROJECT_KILL);
+			dam = 0;
+			break;
+		}
+
+		/* Deity Invocation: Warp — teleport all nearby enemies away */
+		case GF_INVOKE_WARP:
+		{
+			int i;
+			msg_print("Space twists around you!");
+			for (i = 1; i < m_max; i++)
+			{
+				monster_type *m_ptr = &m_list[i];
+				monster_race *r_ptr;
+				if (!m_ptr->r_idx) continue;
+				r_ptr = &r_info[m_ptr->r_idx];
+				if (distance(p_ptr->py, p_ptr->px, m_ptr->fy, m_ptr->fx) > 8) continue;
+				if (r_ptr->flags1 & RF1_UNIQUE) continue;
+				teleport_away(i, 20 + dam);
+			}
+			dam = 0;
+			break;
+		}
+
+		/* Deity Invocation: Avatar — summon powerful ally */
+		case GF_INVOKE_AVATAR:
+		{
+			msg_print("A divine avatar materializes to aid you!");
+			(void)summon_specific_friendly(p_ptr->py, p_ptr->px, p_ptr->lev + dam, 0);
+			dam = 0;
+			break;
+		}
+
+		/* Deity Invocation: Racial Call — summon racial allies */
+		case GF_INVOKE_RACIAL_CALL:
+		{
+			int i, count = (dam > 0) ? dam : 3;
+			msg_print("Your kin answer the call!");
+			for (i = 0; i < count; i++)
+			{
+				int my = p_ptr->py + rand_spread(0, 3);
+				int mx = p_ptr->px + rand_spread(0, 3);
+				if (in_bounds(my, mx) && cave_empty_bold(my, mx)) {
+					(void)alloc_monster(5 + p_ptr->lev, TRUE);
+				}
+			}
+			dam = 0;
+			break;
+		}
+
+		/* Deity Invocation: Being — full heal + cure all */
+		case GF_INVOKE_BEING:
+		{
+			msg_print("Divine energy suffuses your being!");
+			hp_player(dam);
+			set_poisoned(0);
+			set_blind(0);
+			set_confused(0);
+			set_afraid(0);
+			set_stun(0);
+			set_cut(0);
+			set_image(0);
+			set_paralyzed(0);
+			dam = 0;
+			break;
+		}
+
+		/* Deity Invocation: Stasis — mass slow + hold */
+		case GF_INVOKE_STASIS:
+		{
+			int i;
+			msg_print("Time freezes around you!");
+			for (i = 1; i < m_max; i++)
+			{
+				monster_type *m_ptr = &m_list[i];
+				monster_race *r_ptr;
+				if (!m_ptr->r_idx) continue;
+				r_ptr = &r_info[m_ptr->r_idx];
+				if (distance(p_ptr->py, p_ptr->px, m_ptr->fy, m_ptr->fx) > 8) continue;
+				if (r_ptr->flags1 & RF1_UNIQUE) continue;
+				m_ptr->mspeed = m_ptr->mspeed - dam;
+				m_ptr->confused += dam;
+			}
+			dam = 0;
+			break;
+		}
+
 			/* Default */
 		default:
 		{
@@ -7858,6 +8189,66 @@ static void project_meteor_shower_aux(int typ)
 
 
 /*
+ * Affect everything outside the player's current view, out to a short
+ * distance past the edge of view -- the complement of a "View" spell.
+ *
+ * "View" spells hit every grid the player can currently see (CAVE_VIEW);
+ * this hits every grid the player cannot see within the same reach, so
+ * the two never overlap.  Unlike the whole-level meteor shower it is
+ * bounded, and since the player's own grid is always viewable it can
+ * never hit the caster.
+ */
+static void project_area_aux(int typ)
+{
+	int y, x;
+	int py = p_ptr->py;
+	int px = p_ptr->px;
+	int view = 0;
+	int outer;
+
+	/* Find the furthest currently-viewable grid (the edge of view) */
+	for (y = py - MAX_SIGHT; y <= py + MAX_SIGHT; y++)
+	{
+		for (x = px - MAX_SIGHT; x <= px + MAX_SIGHT; x++)
+		{
+			if (!in_bounds(y, x)) continue;
+			if (!(cave_info[y][x] & CAVE_VIEW)) continue;
+
+			int d = distance(py, px, y, x);
+			if (d > view) view = d;
+		}
+	}
+
+	/* Reach PROJECT_AREA_BUFFER tiles past the viewable area */
+	outer = view + PROJECT_AREA_BUFFER;
+	if (outer > MAX_SIGHT + PROJECT_AREA_BUFFER)
+		outer = MAX_SIGHT + PROJECT_AREA_BUFFER;
+
+	/* Mark every grid out there that the player cannot currently see */
+	for (y = py - outer; y <= py + outer; y++)
+	{
+		for (x = px - outer; x <= px + outer; x++)
+		{
+			/* Skip illegal grids */
+			if (!in_bounds(y, x)) continue;
+
+			/* Stay inside the circle */
+			if (distance(py, px, y, x) > outer) continue;
+
+			/* Paranoia -- never hit the player's own grid */
+			if (y == py && x == px) continue;
+
+			/* The viewable area is covered by "View" spells, not this one */
+			if (cave_info[y][x] & CAVE_VIEW) continue;
+
+			/* Mark this grid */
+			project_grid(y, x, 0, -1);
+		}
+	}
+}
+
+
+/*
  * Affect all grids in the panel.
  */
 
@@ -7938,6 +8329,12 @@ bool project(int who, int rad, int y, int x, int dam, int typ, u32b flg)
 	s16b start_grids = max_project_grid;
 	bool ret = FALSE;
 
+	/* Project noise for loud spells */
+	if ((rad > 0) && (flg & (PROJECT_KILL)))
+	{
+		project_noise(y, x, rad + 3, dam > 200 ? 200 : dam);
+	}
+
 	/* Hack -- only one type of area effect for now. */
 	if (flg & PROJECT_VIEWABLE)
 	{
@@ -7960,6 +8357,11 @@ bool project(int who, int rad, int y, int x, int dam, int typ, u32b flg)
 	else if (flg & PROJECT_METEOR_SHOWER)
 	{
 		project_meteor_shower_aux(typ);
+
+	}
+	else if (flg & PROJECT_AREA)
+	{
+		project_area_aux(typ);
 
 	}
 	else if (flg & PROJECT_PANEL)
